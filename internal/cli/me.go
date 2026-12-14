@@ -10,12 +10,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
 )
+
+const profileWidth = 72
 
 func newMeCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
@@ -80,26 +83,25 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 }
 
 func renderProfileCard(user *api.User, coalitions []api.Coalition, locStats map[string]string, now time.Time) string {
-	accentColor := lipgloss.Color("#00BABC")
+	var accent lipgloss.TerminalColor = lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"}
 	coalitionName := ""
+	coalitionHex := ""
 	if len(coalitions) > 0 {
 		coalitionName = coalitions[0].Name
-		if strings.HasPrefix(coalitions[0].Color, "#") && len(coalitions[0].Color) == 7 {
-			accentColor = lipgloss.Color(coalitions[0].Color)
+		if isValidHexColor(coalitions[0].Color) {
+			coalitionHex = coalitions[0].Color
+			accent = lipgloss.Color(coalitionHex)
 		}
 	}
 
-	boxStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(accentColor).
-		Padding(1, 2)
+	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+	okStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
+	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"})
+	accentStyle := lipgloss.NewStyle().Foreground(accent)
+	valueStyle := lipgloss.NewStyle()
+	boldValueStyle := lipgloss.NewStyle().Bold(true)
 
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(accentColor)
-	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("244"))
-	valueStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("252"))
-	okStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("42"))
-	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
-
+	// 1. Header Banner Box (identity only).
 	name := user.DisplayName
 	if name == "" {
 		name = user.UsualFullName
@@ -108,97 +110,265 @@ func renderProfileCard(user *api.User, coalitions []api.Coalition, locStats map[
 		name = user.Login
 	}
 
-	header := titleStyle.Render(fmt.Sprintf("%s (@%s)", name, user.Login))
+	leftTitle := boldValueStyle.Render(name) + " " + mutedStyle.Render("@"+user.Login)
+	rightBadge := ""
 	if coalitionName != "" {
-		header += "  " + lipgloss.NewStyle().
+		badgeFg := lipgloss.Color("#FFFFFF")
+		if coalitionHex != "" {
+			badgeFg = contrastingTextColor(coalitionHex)
+		}
+		rightBadge = lipgloss.NewStyle().
 			Bold(true).
-			Foreground(lipgloss.Color("15")).
-			Background(accentColor).
+			Foreground(badgeFg).
+			Background(accent).
 			Padding(0, 1).
 			Render(coalitionName)
 	}
 
-	campusName := "Unknown"
-	if len(user.Campus) > 0 {
-		campusName = user.Campus[0].Name
+	innerWidth := profileWidth - 6 // 2 border + 4 horizontal padding
+	gap := innerWidth - lipgloss.Width(leftTitle) - lipgloss.Width(rightBadge)
+	if gap < 2 {
+		gap = 2
+	}
+	titleRow := leftTitle
+	if rightBadge != "" {
+		titleRow = leftTitle + strings.Repeat(" ", gap) + rightBadge
 	}
 
-	loc := "Unavailable"
-	locStyled := labelStyle.Render(loc)
+	cu := primaryCursus(user.CursusUsers)
+	var subParts []string
+	if cu != nil {
+		if cu.Cursus.Name != "" {
+			subParts = append(subParts, cu.Cursus.Name)
+		}
+		if cu.Grade != nil && strings.TrimSpace(*cu.Grade) != "" {
+			subParts = append(subParts, *cu.Grade)
+		}
+	}
+	if len(user.Campus) > 0 && user.Campus[0].Name != "" {
+		subParts = append(subParts, user.Campus[0].Name)
+	}
+	if pool := strings.TrimSpace(user.PoolMonth + " " + user.PoolYear); pool != "" {
+		subParts = append(subParts, "Pool "+pool)
+	}
+
+	bannerLines := []string{titleRow}
+	if len(subParts) > 0 {
+		bannerLines = append(bannerLines, mutedStyle.Render(strings.Join(subParts, " · ")))
+	}
+
+	bannerBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accent).
+		Padding(1, 2).
+		Width(profileWidth - 2).
+		Render(strings.Join(bannerLines, "\n"))
+
+	var sections []string
+	sections = append(sections, bannerBox)
+
+	// 2. OVERVIEW section (aligned 2-column grid).
+	hostVal := mutedStyle.Render("○ Offline")
 	if user.Location != nil && strings.TrimSpace(*user.Location) != "" {
-		loc = *user.Location
-		locStyled = okStyle.Render(loc)
+		hostVal = okStyle.Render("● " + strings.TrimSpace(*user.Location))
 	}
 
-	var lines []string
-	lines = append(lines, header, "")
-	lines = append(lines, fmt.Sprintf("%s %s    %s %s",
-		labelStyle.Render("Campus:"), valueStyle.Render(campusName),
-		labelStyle.Render("Host:"), locStyled,
-	))
-	lines = append(lines, fmt.Sprintf("%s %s   %s %s   %s %s",
-		labelStyle.Render("Wallet:"), valueStyle.Render(fmt.Sprintf("%d ₳", user.Wallet)),
-		labelStyle.Render("Eval Pts:"), valueStyle.Render(fmt.Sprintf("%d", user.CorrectionPoint)),
-		labelStyle.Render("Pool:"), valueStyle.Render(strings.TrimSpace(user.PoolMonth+" "+user.PoolYear)),
-	))
+	walletVal := boldValueStyle.Render(fmt.Sprintf("%d ₳", user.Wallet))
+	evalVal := boldValueStyle.Render(fmt.Sprintf("%d", user.CorrectionPoint))
 
-	if cu := primaryCursus(user.CursusUsers); cu != nil {
-		grade := "Student"
-		if cu.Grade != nil && *cu.Grade != "" {
-			grade = *cu.Grade
-		}
-		lines = append(lines, "")
-		lines = append(lines, fmt.Sprintf("%s %s (%s)",
-			labelStyle.Render("Cursus:"),
-			valueStyle.Render(cu.Cursus.Name),
-			valueStyle.Render(grade),
-		))
-		lines = append(lines, fmt.Sprintf("%s %.2f  %s",
-			labelStyle.Render("Level: "),
-			cu.Level,
-			okStyle.Render(renderProgressBar(cu.Level, 24)),
-		))
-		if cu.Blackholed != nil {
-			days := int(math.Ceil(cu.Blackholed.Sub(now).Hours() / 24))
-			bhText := fmt.Sprintf("%s (%d days left)", cu.Blackholed.Format("2006-01-02"), days)
-			if days <= 30 {
-				lines = append(lines, fmt.Sprintf("%s %s", labelStyle.Render("Milestone:"), warnStyle.Render(bhText)))
-			} else {
-				lines = append(lines, fmt.Sprintf("%s %s", labelStyle.Render("Milestone:"), valueStyle.Render(bhText)))
-			}
-		}
+	col1Width := 34
+	row1Left := renderKV("Host", hostVal, mutedStyle, 11)
+	row1 := padStyledRight(row1Left, col1Width) + renderKV("Wallet", walletVal, mutedStyle, 14)
 
-		if len(cu.Skills) > 0 {
-			skills := append([]api.Skill(nil), cu.Skills...)
-			sort.Slice(skills, func(i, j int) bool { return skills[i].Level > skills[j].Level })
-			if len(skills) > 4 {
-				skills = skills[:4]
-			}
-			var parts []string
-			for _, sk := range skills {
-				parts = append(parts, fmt.Sprintf("%s %.2f", sk.Name, sk.Level))
-			}
-			lines = append(lines, fmt.Sprintf("%s %s", labelStyle.Render("Top Skills:"), valueStyle.Render(strings.Join(parts, " | "))))
-		}
-	}
+	var overviewRows []string
+	overviewRows = append(overviewRows, row1)
 
+	row2Left := renderKV("Eval Pts", evalVal, mutedStyle, 11)
 	if len(locStats) > 0 {
 		total30d := sumRecentLogtime(locStats, now, 30)
-		lines = append(lines, fmt.Sprintf("%s %s",
-			labelStyle.Render("Logtime (30d):"),
-			valueStyle.Render(formatDurationHM(total30d)),
-		))
+		row2Right := renderKV("Logtime (30d)", boldValueStyle.Render(formatDurationHM(total30d)), mutedStyle, 14)
+		overviewRows = append(overviewRows, padStyledRight(row2Left, col1Width)+row2Right)
+	} else {
+		overviewRows = append(overviewRows, row2Left)
 	}
 
+	if cu != nil && cu.Blackholed != nil {
+		days := int(math.Ceil(cu.Blackholed.Sub(now).Hours() / 24))
+		bhStr := fmt.Sprintf("%s (%d days left)", cu.Blackholed.Format("2006-01-02"), days)
+		bhStyled := valueStyle.Render(bhStr)
+		if days <= 30 {
+			bhStyled = warnStyle.Render(bhStr)
+		}
+		overviewRows = append(overviewRows, renderKV("Milestone", bhStyled, mutedStyle, 11))
+	}
+
+	sections = append(sections,
+		"",
+		sectionHeader("OVERVIEW", boldValueStyle, mutedStyle, profileWidth),
+		strings.Join(overviewRows, "\n"),
+	)
+
+	// 3. LEVEL section.
+	if cu != nil {
+		curFloor := int(math.Floor(cu.Level))
+		bar, pct := renderProgressBar(cu.Level, 36, accentStyle, mutedStyle)
+		levelHeader := sectionHeader(fmt.Sprintf("LEVEL  %.2f", cu.Level), boldValueStyle, mutedStyle, profileWidth)
+		levelLine := fmt.Sprintf("  %s  %s  %s",
+			bar,
+			boldValueStyle.Render(fmt.Sprintf("%d%%", pct)),
+			mutedStyle.Render(fmt.Sprintf("(Level %d → %d)", curFloor, curFloor+1)),
+		)
+		sections = append(sections, "", levelHeader, levelLine)
+	}
+
+	// 4. ACTIVE PROJECTS section.
 	activeProjects := filterActiveProjects(user.ProjectsUsers)
 	if len(activeProjects) > 0 {
-		lines = append(lines, "", labelStyle.Render("Active Projects:"))
+		var rows []string
 		for _, pu := range activeProjects {
-			lines = append(lines, fmt.Sprintf("  • %-28s %s", pu.Project.Name, warnStyle.Render(pu.Status)))
+			nameCol := valueStyle.Render(truncatePad(pu.Project.Name, 34))
+			statusCol := warnStyle.Render(humanStatus(pu.Status))
+			rows = append(rows, fmt.Sprintf("  %s %s  %s", warnStyle.Render("●"), nameCol, statusCol))
 		}
+		sections = append(sections,
+			"",
+			sectionHeader(fmt.Sprintf("ACTIVE PROJECTS (%d)", len(activeProjects)), boldValueStyle, mutedStyle, profileWidth),
+			strings.Join(rows, "\n"),
+		)
 	}
 
-	return boxStyle.Render(strings.Join(lines, "\n"))
+	// 5. RECENT COMPLETED section.
+	completed := recentCompletedProjects(user.ProjectsUsers, 3)
+	if len(completed) > 0 {
+		var rows []string
+		for _, pu := range completed {
+			icon := okStyle.Render("✓")
+			if pu.Validated != nil && !*pu.Validated {
+				icon = warnStyle.Render("✗")
+			}
+			markStr := "—"
+			if pu.FinalMark != nil {
+				markStr = fmt.Sprintf("%3d/100", *pu.FinalMark)
+			}
+			dateStr := ""
+			if pu.MarkedAt != nil {
+				dateStr = "  " + mutedStyle.Render(pu.MarkedAt.Format("2006-01-02"))
+			}
+			rows = append(rows, fmt.Sprintf("  %s %s  %s%s",
+				icon,
+				valueStyle.Render(truncatePad(pu.Project.Name, 34)),
+				boldValueStyle.Render(markStr),
+				dateStr,
+			))
+		}
+		sections = append(sections,
+			"",
+			sectionHeader("RECENT COMPLETED", boldValueStyle, mutedStyle, profileWidth),
+			strings.Join(rows, "\n"),
+		)
+	}
+
+	// 6. TOP SKILLS section (one skill per line with bar).
+	if cu != nil && len(cu.Skills) > 0 {
+		skills := append([]api.Skill(nil), cu.Skills...)
+		sort.Slice(skills, func(i, j int) bool { return skills[i].Level > skills[j].Level })
+		if len(skills) > 4 {
+			skills = skills[:4]
+		}
+		scaleMax := 5.0
+		if skills[0].Level > scaleMax {
+			scaleMax = skills[0].Level
+		}
+		var rows []string
+		for _, sk := range skills {
+			bar := renderSkillBar(sk.Level, scaleMax, 18, accentStyle, mutedStyle)
+			rows = append(rows, fmt.Sprintf("  %s  %s  %s",
+				valueStyle.Render(truncatePad(sk.Name, 30)),
+				bar,
+				boldValueStyle.Render(fmt.Sprintf("%5.2f", sk.Level)),
+			))
+		}
+		sections = append(sections,
+			"",
+			sectionHeader("TOP SKILLS", boldValueStyle, mutedStyle, profileWidth),
+			strings.Join(rows, "\n"),
+		)
+	}
+
+	return strings.Join(sections, "\n")
+}
+
+func sectionHeader(title string, titleStyle, ruleStyle lipgloss.Style, totalWidth int) string {
+	styledTitle := titleStyle.Render(title)
+	rem := totalWidth - lipgloss.Width(styledTitle) - 1
+	if rem < 4 {
+		rem = 4
+	}
+	return styledTitle + " " + ruleStyle.Render(strings.Repeat("─", rem))
+}
+
+func renderKV(label, styledVal string, labelStyle lipgloss.Style, labelWidth int) string {
+	paddedLabel := truncatePad(label+":", labelWidth)
+	return "  " + labelStyle.Render(paddedLabel) + " " + styledVal
+}
+
+func padStyledRight(s string, width int) string {
+	w := lipgloss.Width(s)
+	if w >= width {
+		return s + "  "
+	}
+	return s + strings.Repeat(" ", width-w)
+}
+
+func truncatePad(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) > width {
+		if width > 1 {
+			return string(runes[:width-1]) + "…"
+		}
+		return string(runes[:width])
+	}
+	return s + strings.Repeat(" ", width-utf8.RuneCountInString(s))
+}
+
+func isValidHexColor(hex string) bool {
+	if len(hex) != 7 || hex[0] != '#' {
+		return false
+	}
+	_, err := strconv.ParseUint(hex[1:], 16, 32)
+	return err == nil
+}
+
+func contrastingTextColor(hex string) lipgloss.Color {
+	if !isValidHexColor(hex) {
+		return lipgloss.Color("#FFFFFF")
+	}
+	r, _ := strconv.ParseUint(hex[1:3], 16, 8)
+	g, _ := strconv.ParseUint(hex[3:5], 16, 8)
+	b, _ := strconv.ParseUint(hex[5:7], 16, 8)
+	lum := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
+	if lum > 150 {
+		return lipgloss.Color("#111111")
+	}
+	return lipgloss.Color("#FFFFFF")
+}
+
+func humanStatus(status string) string {
+	switch status {
+	case "in_progress":
+		return "in progress"
+	case "waiting_for_correction":
+		return "waiting for correction"
+	case "creating_group":
+		return "creating group"
+	case "searching_a_group":
+		return "searching a group"
+	default:
+		return strings.ReplaceAll(status, "_", " ")
+	}
 }
 
 func primaryCursus(cursus []api.CursusUser) *api.CursusUser {
@@ -225,16 +395,40 @@ func filterActiveProjects(projects []api.ProjectUser) []api.ProjectUser {
 		if pu.Status == "in_progress" || pu.Status == "waiting_for_correction" || pu.Status == "creating_group" || pu.Status == "searching_a_group" {
 			out = append(out, pu)
 		}
-		if len(out) == 5 {
+		if len(out) == 6 {
 			break
 		}
 	}
 	return out
 }
 
-func renderProgressBar(level float64, width int) string {
+func recentCompletedProjects(projects []api.ProjectUser, limit int) []api.ProjectUser {
+	var finished []api.ProjectUser
+	for _, pu := range projects {
+		if pu.Status == "finished" && pu.FinalMark != nil {
+			finished = append(finished, pu)
+		}
+	}
+	sort.SliceStable(finished, func(i, j int) bool {
+		ti := time.Time{}
+		tj := time.Time{}
+		if finished[i].MarkedAt != nil {
+			ti = *finished[i].MarkedAt
+		}
+		if finished[j].MarkedAt != nil {
+			tj = *finished[j].MarkedAt
+		}
+		return ti.After(tj)
+	})
+	if len(finished) > limit {
+		finished = finished[:limit]
+	}
+	return finished
+}
+
+func renderProgressBar(level float64, width int, fillStyle, trackStyle lipgloss.Style) (string, int) {
 	if width <= 0 {
-		return ""
+		return "", 0
 	}
 	frac := level - math.Floor(level)
 	if frac < 0 {
@@ -244,7 +438,24 @@ func renderProgressBar(level float64, width int) string {
 		frac = 1
 	}
 	filled := int(math.Round(frac * float64(width)))
-	return "[" + strings.Repeat("█", filled) + strings.Repeat("░", width-filled) + fmt.Sprintf("] %d%%", int(math.Round(frac*100)))
+	pct := int(math.Round(frac * 100))
+	bar := fillStyle.Render(strings.Repeat("━", filled)) + trackStyle.Render(strings.Repeat("─", width-filled))
+	return bar, pct
+}
+
+func renderSkillBar(level, scaleMax float64, width int, fillStyle, trackStyle lipgloss.Style) string {
+	if width <= 0 || scaleMax <= 0 {
+		return ""
+	}
+	ratio := level / scaleMax
+	if ratio < 0 {
+		ratio = 0
+	}
+	if ratio > 1 {
+		ratio = 1
+	}
+	filled := int(math.Round(ratio * float64(width)))
+	return fillStyle.Render(strings.Repeat("█", filled)) + trackStyle.Render(strings.Repeat("░", width-filled))
 }
 
 func sumRecentLogtime(stats map[string]string, now time.Time, days int) time.Duration {
