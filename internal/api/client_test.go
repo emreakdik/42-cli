@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -285,7 +286,20 @@ func TestClientProjectEndpointsAndMutations(t *testing.T) {
 				http.Error(w, `{"error":"Bad Request","message":"The difficulty field is not sortable"}`, http.StatusBadRequest)
 				return
 			}
+			page := r.URL.Query().Get("page[number]")
+			if page == "1" || page == "" {
+				batch := make([]Project, 100)
+				for i := range batch {
+					batch[i] = Project{ID: 1000 + i, Name: "p" + strconv.Itoa(i), Slug: "p-" + strconv.Itoa(i)}
+				}
+				_ = json.NewEncoder(w).Encode(batch)
+				return
+			}
 			_ = json.NewEncoder(w).Encode([]Project{{ID: 1327, Name: "get_next_line", Slug: "42cursus-get_next_line", Difficulty: 882}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/42/quests_users":
+			_ = json.NewEncoder(w).Encode([]QuestUser{{ID: 1, Quest: Quest{Slug: "common-core-rank-00"}}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/project_data":
+			_ = json.NewEncoder(w).Encode([]ProjectData{{ID: 852, ProjectSessionID: 3313, Coordinates: []float64{3001, 3165}, Kind: "project"}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/1316/attachments":
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"Access Denied","message":"You are not authorized to access this page."}`))
@@ -352,8 +366,24 @@ func TestClientProjectEndpointsAndMutations(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetCursusProjects failed: %v", err)
 	}
-	if len(cursusProjs) != 1 || cursusProjs[0].Slug != "42cursus-get_next_line" {
-		t.Errorf("unexpected cursus projects: %+v", cursusProjs)
+	if len(cursusProjs) != 101 || cursusProjs[100].Slug != "42cursus-get_next_line" {
+		t.Errorf("unexpected paginated cursus projects len=%d", len(cursusProjs))
+	}
+
+	quests, err := cl.GetUserQuestsUsers(ctx, 42)
+	if err != nil {
+		t.Fatalf("GetUserQuestsUsers failed: %v", err)
+	}
+	if len(quests) != 1 || quests[0].Quest.Slug != "common-core-rank-00" {
+		t.Errorf("unexpected quests: %+v", quests)
+	}
+
+	pdata, err := cl.GetProjectDataBySessions(ctx, []int{3313, 3313})
+	if err != nil {
+		t.Fatalf("GetProjectDataBySessions failed: %v", err)
+	}
+	if len(pdata) != 1 || pdata[0].ProjectSessionID != 3313 {
+		t.Errorf("unexpected project_data: %+v", pdata)
 	}
 
 	// Verify 403 on attachments returns typed *APIError.

@@ -325,6 +325,31 @@ type Team struct {
 	UpdatedAt         time.Time  `json:"updated_at"`
 }
 
+// QuestUser describes a user's progress on a 42 quest (such as Common Core Ranks).
+type QuestUser struct {
+	ID          int        `json:"id"`
+	EndAt       *time.Time `json:"end_at"`
+	ValidatedAt *time.Time `json:"validated_at"`
+	Quest       Quest      `json:"quest"`
+}
+
+// Quest describes a milestone quest in a cursus.
+type Quest struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Slug     string `json:"slug"`
+	Kind     string `json:"kind"`
+	CursusID int    `json:"cursus_id"`
+}
+
+// ProjectData holds Holy Graph coordinates for a project session.
+type ProjectData struct {
+	ID               int       `json:"id"`
+	Coordinates      []float64 `json:"coordinates"`
+	Kind             string    `json:"kind"`
+	ProjectSessionID int       `json:"project_session_id"`
+}
+
 // APIError represents a non-2xx HTTP response returned by the 42 API.
 type APIError struct {
 	StatusCode      int

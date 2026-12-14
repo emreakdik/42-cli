@@ -27,34 +27,29 @@ const (
 )
 
 func newMeCmd(opts *rootOptions) *cobra.Command {
-	var noAvatar bool
-	cmd := &cobra.Command{
+	return &cobra.Command{
 		Use:   "me",
 		Short: "Show your 42 Intra profile summary",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runProfile(cmd.Context(), opts, "", noAvatar, cmd.OutOrStdout())
+			return runProfile(cmd.Context(), opts, "", cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&noAvatar, "no-avatar", false, "Hide ASCII profile avatar")
-	return cmd
 }
 
 func newUserCmd(opts *rootOptions) *cobra.Command {
-	var noAvatar bool
 	cmd := &cobra.Command{
 		Use:   "user <login>",
 		Short: "Show a 42 student profile summary by login",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProfile(cmd.Context(), opts, args[0], noAvatar, cmd.OutOrStdout())
+			return runProfile(cmd.Context(), opts, args[0], cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&noAvatar, "no-avatar", false, "Hide ASCII profile avatar")
 	cmd.AddCommand(newUserSearchCmd(opts))
 	return cmd
 }
 
-func runProfile(parentCtx context.Context, opts *rootOptions, login string, noAvatar bool, out io.Writer) error {
+func runProfile(parentCtx context.Context, opts *rootOptions, login string, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 	defer cancel()
 
@@ -100,16 +95,7 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, noAv
 	}
 
 	width := detectTerminalWidth(out)
-	avatarStr := ""
-	if !noAvatar && width >= 56 {
-		if avatarURL := user.Image.PreferredAvatarURL(); avatarURL != "" {
-			if img, imgErr := loadUserAvatar(ctx, nil, user.Login, avatarURL, opts != nil && opts.noCache); imgErr == nil {
-				avatarStr = renderHalfBlockAvatar(img, avatarCols, avatarRows)
-			}
-		}
-	}
-
-	fmt.Fprintln(out, renderProfileCard(user, coalitions, locStats, evals, avatarStr, showEvals, width, time.Now()))
+	fmt.Fprintln(out, renderProfileCard(user, coalitions, locStats, evals, showEvals, width, time.Now()))
 	return nil
 }
 
@@ -132,7 +118,6 @@ func renderProfileCard(
 	coalitions []api.Coalition,
 	locStats map[string]string,
 	evals []api.ScaleTeam,
-	avatarStr string,
 	showEvals bool,
 	width int,
 	now time.Time,
@@ -167,16 +152,6 @@ func renderProfileCard(
 	}
 
 	innerWidth := width - 6 // 2 border + 4 horizontal padding
-	textWidth := innerWidth
-	showAvatar := avatarStr != "" && width >= 56
-	if showAvatar {
-		textWidth = innerWidth - (avatarCols + 2)
-		if textWidth < 24 {
-			showAvatar = false
-			textWidth = innerWidth
-		}
-	}
-
 	rightBadge := ""
 	if coalitionName != "" {
 		badgeFg := lipgloss.Color("#FFFFFF")
@@ -188,19 +163,19 @@ func renderProfileCard(
 			Foreground(badgeFg).
 			Background(accent).
 			Padding(0, 1).
-			Render(truncateRunes(coalitionName, maxInt(8, textWidth-4)))
+			Render(truncateRunes(coalitionName, maxInt(8, innerWidth-4)))
 	}
 
 	loginSuffix := " @" + user.Login
-	maxNameWidth := textWidth - utf8.RuneCountInString(loginSuffix)
+	maxNameWidth := innerWidth - utf8.RuneCountInString(loginSuffix)
 	if maxNameWidth < 6 {
 		maxNameWidth = 6
 	}
 	leftTitle := boldValueStyle.Render(truncateRunes(name, maxNameWidth)) + " " + mutedStyle.Render("@"+user.Login)
 
 	var bannerLines []string
-	if rightBadge != "" && lipgloss.Width(leftTitle)+2+lipgloss.Width(rightBadge) <= textWidth {
-		gap := textWidth - lipgloss.Width(leftTitle) - lipgloss.Width(rightBadge)
+	if rightBadge != "" && lipgloss.Width(leftTitle)+2+lipgloss.Width(rightBadge) <= innerWidth {
+		gap := innerWidth - lipgloss.Width(leftTitle) - lipgloss.Width(rightBadge)
 		bannerLines = append(bannerLines, leftTitle+strings.Repeat(" ", gap)+rightBadge)
 	} else {
 		bannerLines = append(bannerLines, leftTitle)
@@ -226,13 +201,7 @@ func renderProfileCard(
 		subParts = append(subParts, "Pool "+pool)
 	}
 	if len(subParts) > 0 {
-		bannerLines = append(bannerLines, mutedStyle.Render(truncateRunes(strings.Join(subParts, " · "), textWidth)))
-	}
-
-	bannerContent := strings.Join(bannerLines, "\n")
-	if showAvatar {
-		rightBlock := lipgloss.NewStyle().Width(textWidth).Render(bannerContent)
-		bannerContent = lipgloss.JoinHorizontal(lipgloss.Center, avatarStr, "  ", rightBlock)
+		bannerLines = append(bannerLines, mutedStyle.Render(truncateRunes(strings.Join(subParts, " · "), innerWidth)))
 	}
 
 	bannerBox := lipgloss.NewStyle().
@@ -240,7 +209,7 @@ func renderProfileCard(
 		BorderForeground(accent).
 		Padding(1, 2).
 		Width(width - 2).
-		Render(bannerContent)
+		Render(strings.Join(bannerLines, "\n"))
 
 	var sections []string
 	sections = append(sections, bannerBox)

@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,6 +123,7 @@ func newProjectCloneCmd(opts *rootOptions) *cobra.Command {
 
 func newProjectRegisterCmd(opts *rootOptions) *cobra.Command {
 	var openWeb bool
+	var allRings bool
 	cmd := &cobra.Command{
 		Use:   "register [project]",
 		Short: "Register for a 42 project",
@@ -130,10 +133,11 @@ func newProjectRegisterCmd(opts *rootOptions) *cobra.Command {
 			if len(args) == 1 {
 				query = args[0]
 			}
-			return runProjectMutation(cmd.Context(), opts, query, "register", false, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			return runProjectMutation(cmd.Context(), opts, query, "register", false, openWeb, allRings, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API registration is restricted")
+	cmd.Flags().BoolVar(&allRings, "all", false, "Allow picking projects outside your current Holy Graph ring")
 	return cmd
 }
 
@@ -149,7 +153,7 @@ func newProjectUnregisterCmd(opts *rootOptions) *cobra.Command {
 			if len(args) == 1 {
 				query = args[0]
 			}
-			return runProjectMutation(cmd.Context(), opts, query, "unregister", yes, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			return runProjectMutation(cmd.Context(), opts, query, "unregister", yes, openWeb, false, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
@@ -168,7 +172,7 @@ func newProjectRetryCmd(opts *rootOptions) *cobra.Command {
 			if len(args) == 1 {
 				query = args[0]
 			}
-			return runProjectMutation(cmd.Context(), opts, query, "retry", true, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			return runProjectMutation(cmd.Context(), opts, query, "retry", true, openWeb, false, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API retry is restricted")
@@ -270,7 +274,7 @@ func runProjectList(parentCtx context.Context, opts *rootOptions, statusFilter s
 }
 
 func runProjectNext(parentCtx context.Context, opts *rootOptions, showAll bool, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 
 	client, err := buildAPIClient(opts)
@@ -282,51 +286,88 @@ func runProjectNext(parentCtx context.Context, opts *rootOptions, showAll bool, 
 		return err
 	}
 
-	projects, sourceLabel, err := fetchNextProjects(ctx, client, me, showAll)
+	result, err := fetchNextProjectsGrouped(ctx, client, me, showAll)
 	if err != nil {
 		return err
 	}
 
 	if opts != nil && opts.jsonOut {
-		return writeJSON(out, projects)
+		return writeJSON(out, result)
 	}
 
 	width := detectTerminalWidth(out)
-	fmt.Fprintln(out, renderAvailableList(projects, sourceLabel, width))
+	fmt.Fprintln(out, renderProjectNextGrouped(result, showAll, width))
 	return nil
 }
 
-func fetchNextProjects(ctx context.Context, client *api.Client, me *api.User, showAll bool) ([]api.Project, string, error) {
-	if !showAll {
-		reg, regErr := client.GetRegisterableProjects(ctx, me.ID)
-		if regErr == nil && len(reg) > 0 {
-			return reg, "REGISTERABLE PROJECTS", nil
-		}
-	}
+const (
+	ringUnknown = -1
+	ringOuter   = 99
+)
 
+var commonCoreRankRe = regexp.MustCompile(`^common-core-rank-(\d+)$`)
+
+type rankedProject struct {
+	Project api.Project `json:"project"`
+	Ring    int         `json:"ring"`
+}
+
+type nextProjectsResult struct {
+	CurrentRing         int             `json:"current_ring"`
+	CampusName          string          `json:"campus_name,omitempty"`
+	CurrentRingProjects []rankedProject `json:"current_ring_projects"`
+	OtherCampusProjects []rankedProject `json:"other_campus_projects"`
+}
+
+func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.User, includeAll bool) (*nextProjectsResult, error) {
 	cursusID := primaryCursusID(me)
 	if cursusID == 0 {
-		return nil, "NEXT PROJECTS", nil
+		return &nextProjectsResult{CurrentRing: ringUnknown}, nil
 	}
+
 	all, err := client.GetCursusProjects(ctx, cursusID)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	enrolled := me.ProjectsUsers
 	if full, uErr := client.GetUserProjectsUsers(ctx, me.ID); uErr == nil && len(full) > 0 {
 		enrolled = full
 	}
+
 	campusID := 0
+	campusName := ""
 	if len(me.Campus) > 0 {
 		campusID = me.Campus[0].ID
+		campusName = me.Campus[0].Name
 	}
 
-	filtered := filterSubscriptableProjects(all, enrolled, campusID, cursusID, showAll)
-	label := "NEXT SUBSCRIPTABLE PROJECTS"
-	if showAll {
-		label = "ALL UNSTARTED CURSUS PROJECTS"
+	quests, _ := client.GetUserQuestsUsers(ctx, me.ID)
+	currentRing, is42Next := userCurrentRing(quests)
+
+	var sessionIDs []int
+	for _, p := range all {
+		if p.Exam {
+			continue
+		}
+		if sid := globalSessionID(p); sid > 0 {
+			sessionIDs = append(sessionIDs, sid)
+		}
 	}
-	return filtered, label, nil
+
+	coordBySession := make(map[int][]float64, len(sessionIDs))
+	if pdata, pErr := client.GetProjectDataBySessions(ctx, sessionIDs); pErr == nil {
+		for _, pd := range pdata {
+			coordBySession[pd.ProjectSessionID] = pd.Coordinates
+		}
+	}
+
+	inRing, otherRings := classifyCampusProjects(all, enrolled, campusID, cursusID, coordBySession, currentRing, is42Next, includeAll)
+	return &nextProjectsResult{
+		CurrentRing:         currentRing,
+		CampusName:          campusName,
+		CurrentRingProjects: inRing,
+		OtherCampusProjects: otherRings,
+	}, nil
 }
 
 func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, out io.Writer) error {
@@ -457,8 +498,8 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 	return nil
 }
 
-func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, action string, skipPrompt, openWeb bool, in io.Reader, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, action string, skipPrompt, openWeb, allRings bool, in io.Reader, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
 	defer cancel()
 
 	client, err := buildAPIClient(opts)
@@ -475,7 +516,11 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 		title := "Select a project"
 		switch action {
 		case "register":
-			mode = "next"
+			if allRings {
+				mode = "next_all"
+			} else {
+				mode = "next"
+			}
 			title = "Select a project to register"
 		case "unregister":
 			mode = "active"
@@ -875,17 +920,25 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 	}
 
 	var items []PickerItem
-	if mode == "next" {
-		projs, _, err := fetchNextProjects(ctx, client, me, false)
+	if mode == "next" || mode == "next_all" {
+		res, err := fetchNextProjectsGrouped(ctx, client, me, false)
 		if err != nil {
 			return "", err
 		}
-		for _, p := range projs {
+		candidates := res.CurrentRingProjects
+		if mode == "next_all" {
+			candidates = append(append([]rankedProject(nil), res.CurrentRingProjects...), res.OtherCampusProjects...)
+		}
+		if len(candidates) == 0 && mode == "next" {
+			return "", fmt.Errorf("no unstarted projects left in %s (use --all to browse other rings)", formatRingTitle(res.CurrentRing))
+		}
+		for _, rp := range candidates {
+			badge := fmt.Sprintf("%s · %d XP", formatRingBadge(rp.Ring), rp.Project.Difficulty)
 			items = append(items, PickerItem{
-				Title:    p.Name,
-				Subtitle: p.Slug,
-				Badge:    fmt.Sprintf("%d XP", p.Difficulty),
-				Value:    strconv.Itoa(p.ID),
+				Title:    rp.Project.Name,
+				Subtitle: rp.Project.Slug,
+				Badge:    badge,
+				Value:    strconv.Itoa(rp.Project.ID),
 			})
 		}
 	} else {
@@ -927,60 +980,237 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 	return chosen.Value, nil
 }
 
-func filterSubscriptableProjects(cursusProjects []api.Project, enrolled []api.ProjectUser, campusID, cursusID int, includeAll bool) []api.Project {
-	seen := make(map[int]struct{}, len(enrolled))
-	for _, pu := range enrolled {
-		seen[pu.Project.ID] = struct{}{}
-	}
-	var out []api.Project
-	for _, p := range cursusProjects {
-		if p.Exam {
+func userCurrentRing(quests []api.QuestUser) (ring int, is42Next bool) {
+	maxValidatedRank := -1
+	commonCoreDone := false
+
+	for _, q := range quests {
+		slug := strings.ToLower(strings.TrimSpace(q.Quest.Slug))
+		if slug == "42next" {
+			is42Next = true
 			continue
 		}
-		if _, ok := seen[p.ID]; ok {
+		if slug == "common-core" && q.ValidatedAt != nil {
+			commonCoreDone = true
 			continue
 		}
-		if !includeAll {
-			if p.Parent != nil {
-				if _, parentDone := seen[p.Parent.ID]; !parentDone {
-					continue
+		if q.ValidatedAt != nil {
+			if m := commonCoreRankRe.FindStringSubmatch(slug); len(m) == 2 {
+				if r, err := strconv.Atoi(m[1]); err == nil && r > maxValidatedRank {
+					maxValidatedRank = r
 				}
 			}
-			if !hasSubscriptableSession(p.ProjectSessions, campusID, cursusID) {
-				continue
-			}
 		}
-		out = append(out, p)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		di, dj := out[i].Difficulty, out[j].Difficulty
-		if (di <= 0) != (dj <= 0) {
-			return di > 0
-		}
-		if di != dj {
-			return di < dj
-		}
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
-	})
-	return out
+
+	if commonCoreDone {
+		return ringOuter, is42Next
+	}
+	return maxValidatedRank + 1, is42Next
 }
 
-func hasSubscriptableSession(sessions []api.ProjectSession, campusID, cursusID int) bool {
+func ringFromCoordinates(coords []float64) int {
+	if len(coords) < 2 || (coords[0] == 0 && coords[1] == 0) {
+		return ringUnknown
+	}
+	dist := math.Hypot(coords[0]-3000.0, coords[1]-3000.0)
+	if dist > 1050.0 {
+		return ringOuter
+	}
+	ring := int(math.Round(dist / 166.0))
+	if ring < 0 {
+		ring = 0
+	}
+	if ring > 6 {
+		ring = 6
+	}
+	return ring
+}
+
+func globalSessionID(p api.Project) int {
+	for _, s := range p.ProjectSessions {
+		if s.CampusID == nil && s.CursusID == nil {
+			return s.ID
+		}
+	}
+	for _, s := range p.ProjectSessions {
+		if s.CampusID == nil {
+			return s.ID
+		}
+	}
+	return 0
+}
+
+func hasStrictCampusSession(sessions []api.ProjectSession, campusID, cursusID int) bool {
 	for _, s := range sessions {
 		if !s.IsSubscriptable {
 			continue
 		}
-		campusOK := s.CampusID == nil || campusID == 0 || *s.CampusID == campusID
+		if campusID > 0 {
+			if s.CampusID == nil || *s.CampusID != campusID {
+				continue
+			}
+		}
 		cursusOK := s.CursusID == nil || cursusID == 0 || *s.CursusID == cursusID
-		if campusOK && cursusOK {
+		if cursusOK {
 			return true
 		}
 	}
 	return false
 }
 
-func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.ProjectUser) []api.Project {
-	return filterSubscriptableProjects(cursusProjects, enrolled, 0, 0, true)
+func classifyCampusProjects(
+	cursusProjects []api.Project,
+	enrolled []api.ProjectUser,
+	campusID, cursusID int,
+	coordBySession map[int][]float64,
+	currentRing int,
+	is42Next bool,
+	includeAll bool,
+) (inCurrentRing []rankedProject, otherRings []rankedProject) {
+	enrolledIDs := make(map[int]struct{}, len(enrolled))
+	enrolledBaseNames := make(map[string]struct{}, len(enrolled))
+	for _, pu := range enrolled {
+		enrolledIDs[pu.Project.ID] = struct{}{}
+		if base := normalizeProjectKey(stripProjectPrefix(pu.Project.Slug)); base != "" {
+			enrolledBaseNames[base] = struct{}{}
+		}
+		if nameBase := normalizeProjectKey(pu.Project.Name); nameBase != "" {
+			enrolledBaseNames[nameBase] = struct{}{}
+		}
+	}
+
+	ringByBaseName := make(map[string]int, len(cursusProjects))
+	for _, p := range cursusProjects {
+		if p.Exam {
+			continue
+		}
+		if r := ringFromCoordinates(coordBySession[globalSessionID(p)]); r != ringUnknown {
+			base := normalizeProjectKey(stripProjectPrefix(p.Slug))
+			if _, exists := ringByBaseName[base]; !exists {
+				ringByBaseName[base] = r
+			}
+		}
+	}
+
+	// Filter campus & parent rules and deduplicate 42next-* vs 42cursus-* siblings.
+	dedup := make(map[string]rankedProject)
+	var order []string
+
+	for _, p := range cursusProjects {
+		if p.Exam {
+			continue
+		}
+		if _, ok := enrolledIDs[p.ID]; ok {
+			continue
+		}
+		base := normalizeProjectKey(stripProjectPrefix(p.Slug))
+		if _, ok := enrolledBaseNames[base]; ok {
+			continue
+		}
+		if !includeAll {
+			if p.Parent != nil {
+				if _, parentDone := enrolledIDs[p.Parent.ID]; !parentDone {
+					continue
+				}
+			}
+			if !hasStrictCampusSession(p.ProjectSessions, campusID, cursusID) {
+				continue
+			}
+		}
+
+		ring := ringFromCoordinates(coordBySession[globalSessionID(p)])
+		if ring == ringUnknown {
+			if inherited, ok := ringByBaseName[base]; ok {
+				ring = inherited
+			}
+		}
+
+		rp := rankedProject{Project: p, Ring: ring}
+		if existing, exists := dedup[base]; exists {
+			if shouldPreferCandidate(p.Slug, existing.Project.Slug, is42Next) {
+				if rp.Ring == ringUnknown {
+					rp.Ring = existing.Ring
+				}
+				dedup[base] = rp
+			} else if existing.Ring == ringUnknown && rp.Ring != ringUnknown {
+				existing.Ring = rp.Ring
+				dedup[base] = existing
+			}
+		} else {
+			dedup[base] = rp
+			order = append(order, base)
+		}
+	}
+
+	for _, key := range order {
+		rp := dedup[key]
+		if currentRing != ringUnknown && rp.Ring == currentRing {
+			inCurrentRing = append(inCurrentRing, rp)
+		} else {
+			otherRings = append(otherRings, rp)
+		}
+	}
+
+	sort.SliceStable(inCurrentRing, func(i, j int) bool {
+		return compareProjectDifficultyAndName(inCurrentRing[i].Project, inCurrentRing[j].Project)
+	})
+	sort.SliceStable(otherRings, func(i, j int) bool {
+		ri, rj := ringSortKey(otherRings[i].Ring), ringSortKey(otherRings[j].Ring)
+		if ri != rj {
+			return ri < rj
+		}
+		return compareProjectDifficultyAndName(otherRings[i].Project, otherRings[j].Project)
+	})
+	return inCurrentRing, otherRings
+}
+
+func shouldPreferCandidate(newSlug, existingSlug string, is42Next bool) bool {
+	newIsNext := strings.HasPrefix(strings.ToLower(newSlug), "42next-")
+	oldIsNext := strings.HasPrefix(strings.ToLower(existingSlug), "42next-")
+	if is42Next {
+		return newIsNext && !oldIsNext
+	}
+	return !newIsNext && oldIsNext
+}
+
+func ringSortKey(r int) int {
+	if r == ringUnknown {
+		return 1000
+	}
+	return r
+}
+
+func compareProjectDifficultyAndName(a, b api.Project) bool {
+	if (a.Difficulty <= 0) != (b.Difficulty <= 0) {
+		return a.Difficulty > 0
+	}
+	if a.Difficulty != b.Difficulty {
+		return a.Difficulty < b.Difficulty
+	}
+	return strings.ToLower(a.Name) < strings.ToLower(b.Name)
+}
+
+func formatRingTitle(ring int) string {
+	switch ring {
+	case ringUnknown:
+		return "CURRENT RING"
+	case ringOuter:
+		return "OUTER CIRCLE"
+	default:
+		return fmt.Sprintf("RANK %02d", ring)
+	}
+}
+
+func formatRingBadge(ring int) string {
+	switch ring {
+	case ringUnknown:
+		return "Other"
+	case ringOuter:
+		return "Outer"
+	default:
+		return fmt.Sprintf("Rank %02d", ring)
+	}
 }
 
 func selectProjectSession(sessions []api.ProjectSession, campusID, cursusID int) *api.ProjectSession {
@@ -1158,46 +1388,87 @@ func renderProjectList(projects []api.ProjectUser, statusFilter string, allCursu
 	return strings.Join(lines, "\n")
 }
 
-func renderAvailableList(projects []api.Project, title string, width int) string {
+func renderProjectNextGrouped(res *nextProjectsResult, showAll bool, width int) string {
 	width = clampInt(width, minProfileWidth, maxProfileWidth)
 	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+	okStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
 	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
 	boldStyle := lipgloss.NewStyle().Bold(true)
 	valueStyle := lipgloss.NewStyle()
 
-	var lines []string
-	lines = append(lines, sectionHeader(fmt.Sprintf("%s (%d)", title, len(projects)), boldStyle, mutedStyle, width))
-	if len(projects) == 0 {
-		lines = append(lines, mutedStyle.Render("  No available projects returned."))
-		return strings.Join(lines, "\n")
+	var sections []string
+
+	// Section 1: Current Ring (registerable right now on student's campus).
+	ringLabel := formatRingTitle(res.CurrentRing)
+	if res.CampusName != "" {
+		ringLabel = fmt.Sprintf("YOUR RING · %s (%d)", ringLabel, len(res.CurrentRingProjects))
+	} else {
+		ringLabel = fmt.Sprintf("YOUR RING · %s (%d)", ringLabel, len(res.CurrentRingProjects))
+	}
+	sections = append(sections, sectionHeader(ringLabel, boldStyle, mutedStyle, width))
+
+	if len(res.CurrentRingProjects) == 0 {
+		sections = append(sections, mutedStyle.Render(truncateRunes("  No unstarted projects left in your current ring.", width)))
+	} else {
+		xpW := 9
+		showSlug := width >= 66
+		slugW := 22
+		overhead := 4 + 2 + xpW
+		if showSlug {
+			overhead += 2 + slugW
+		}
+		nameW := clampInt(width-overhead, 14, 34)
+		for _, rp := range res.CurrentRingProjects {
+			p := rp.Project
+			row := fmt.Sprintf("  %s %s", okStyle.Render("●"), valueStyle.Render(truncatePad(p.Name, nameW)))
+			if showSlug {
+				row += "  " + mutedStyle.Render(truncatePad(p.Slug, slugW))
+			}
+			row += "  " + boldStyle.Render(fmt.Sprintf("%5d XP", p.Difficulty))
+			sections = append(sections, row)
+		}
 	}
 
-	limit := len(projects)
-	if limit > 25 {
+	// Section 2: Other campus projects (other rings).
+	otherTitle := fmt.Sprintf("OTHER CAMPUS PROJECTS (%d)", len(res.OtherCampusProjects))
+	if res.CampusName != "" {
+		otherTitle = fmt.Sprintf("OTHER %s PROJECTS (%d)", strings.ToUpper(res.CampusName), len(res.OtherCampusProjects))
+	}
+	if showAll {
+		otherTitle = fmt.Sprintf("ALL OTHER CURSUS PROJECTS (%d)", len(res.OtherCampusProjects))
+	}
+	sections = append(sections, "", sectionHeader(otherTitle, boldStyle, mutedStyle, width))
+
+	if len(res.OtherCampusProjects) == 0 {
+		sections = append(sections, mutedStyle.Render("  None."))
+		return strings.Join(sections, "\n")
+	}
+
+	limit := len(res.OtherCampusProjects)
+	if !showAll && limit > 25 {
 		limit = 25
 	}
-	showSlug := width >= 66
-	xpW := 9
-	slugW := 22
-	overhead := 4 + 2 + xpW
-	if showSlug {
-		overhead += 2 + slugW
-	}
-	nameW := clampInt(width-overhead, 14, 34)
 
-	for _, p := range projects[:limit] {
-		xpStr := fmt.Sprintf("%5d XP", p.Difficulty)
-		row := fmt.Sprintf("  %s %s", accentStyle.Render("○"), valueStyle.Render(truncatePad(p.Name, nameW)))
-		if showSlug {
-			row += "  " + mutedStyle.Render(truncatePad(p.Slug, slugW))
-		}
-		row += "  " + boldStyle.Render(xpStr)
-		lines = append(lines, row)
+	badgeW := 7
+	xpW := 9
+	nameW := clampInt(width-(4+2+badgeW+2+xpW), 14, 46)
+
+	for _, rp := range res.OtherCampusProjects[:limit] {
+		p := rp.Project
+		row := fmt.Sprintf("  %s %s  %s  %s",
+			accentStyle.Render("○"),
+			valueStyle.Render(truncatePad(p.Name, nameW)),
+			mutedStyle.Render(truncatePad(formatRingBadge(rp.Ring), badgeW)),
+			boldStyle.Render(fmt.Sprintf("%5d XP", p.Difficulty)),
+		)
+		sections = append(sections, row)
 	}
-	if len(projects) > limit {
-		lines = append(lines, mutedStyle.Render(fmt.Sprintf("  … and %d more (use --json for full list)", len(projects)-limit)))
+	if len(res.OtherCampusProjects) > limit {
+		msg := fmt.Sprintf("  … and %d more (use --all or --json for full list)", len(res.OtherCampusProjects)-limit)
+		sections = append(sections, mutedStyle.Render(truncateRunes(msg, width)))
 	}
-	return strings.Join(lines, "\n")
+
+	return strings.Join(sections, "\n")
 }
 
 func renderProjectInfo(proj *api.Project, session *api.ProjectSession, pu *api.ProjectUser, team *api.Team, width int) string {

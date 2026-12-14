@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 )
 
 func TestPickerFilterNavigateSelectAndCancel(t *testing.T) {
@@ -47,18 +49,42 @@ func TestPickerFilterNavigateSelectAndCancel(t *testing.T) {
 		t.Errorf("unexpected picker view:\n%s", view)
 	}
 
-	// Press Enter -> selects ft_printf
+	// Press Enter -> selects ft_printf and clears View().
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
 	m = updated.(pickerModel)
 	if m.chosen == nil || m.chosen.Value != "ft_printf" {
 		t.Fatalf("expected chosen ft_printf, got %+v", m.chosen)
 	}
+	if m.View() != "" {
+		t.Errorf("expected empty View after Enter selection, got %q", m.View())
+	}
 
-	// Backspace back to full list and press Esc -> canceled
+	// Press Esc -> canceled and View() is empty.
 	m2 := newPickerModel("Select", items, 72)
 	updated, _ = m2.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m2 = updated.(pickerModel)
 	if !m2.canceled {
 		t.Fatalf("expected canceled=true after Esc")
+	}
+	if m2.View() != "" {
+		t.Errorf("expected empty View after Esc, got %q", m2.View())
+	}
+}
+
+func TestPickerViewNeverWraps(t *testing.T) {
+	items := []PickerItem{
+		{Title: "A Very Long Project Name That Should Truncate Cleanly", Badge: "waiting for correction", Value: "1"},
+		{Title: "ft_linear_regression", Badge: "4200 XP", Value: "2"},
+	}
+
+	for _, w := range []int{44, 72} {
+		t.Run(fmt.Sprintf("width_%d", w), func(t *testing.T) {
+			m := newPickerModel("Select a very long picker title to verify zero line wrapping", items, w)
+			for i, line := range strings.Split(m.View(), "\n") {
+				if lw := lipgloss.Width(line); lw > w {
+					t.Errorf("width=%d line %d exceeds width (%d > %d): %q", w, i+1, lw, w, line)
+				}
+			}
+		})
 	}
 }

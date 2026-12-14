@@ -104,7 +104,7 @@ func runUserSearch(parentCtx context.Context, opts *rootOptions, query string, c
 		return err
 	}
 
-	return runProfile(parentCtx, opts, chosen.Value, false, out)
+	return runProfile(parentCtx, opts, chosen.Value, out)
 }
 
 func renderUserSearchList(users []api.User, query string, width int) string {

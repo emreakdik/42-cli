@@ -117,70 +117,132 @@ func TestSelectProjectSession(t *testing.T) {
 	}
 }
 
-func TestFilterUnstartedCursusProjectsSorting(t *testing.T) {
-	all := []api.Project{
-		{ID: 1, Name: "Exam Rank 02", Exam: true, Difficulty: 0},
-		{ID: 2, Name: "Libft", Difficulty: 462},
-		{ID: 3, Name: "Born2beroot", Difficulty: 577},
-		{ID: 4, Name: "ZeroXP", Difficulty: 0},
-		{ID: 5, Name: "get_next_line", Difficulty: 882},
-		{ID: 6, Name: "AnotherZero", Difficulty: 0},
+func TestUserCurrentRingAndCoordinates(t *testing.T) {
+	now := time.Now()
+	tests := []struct {
+		name       string
+		quests     []api.QuestUser
+		wantRing   int
+		want42Next bool
+	}{
+		{name: "no validated ranks", quests: []api.QuestUser{{Quest: api.Quest{Slug: "common-core-rank-00"}}}, wantRing: 0},
+		{name: "rank 00 validated + 42next", quests: []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-00"}},
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "42next"}},
+		}, wantRing: 1, want42Next: true},
+		{name: "rank 02 validated", quests: []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-00"}},
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-02"}},
+		}, wantRing: 3},
+		{name: "common core validated", quests: []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core"}},
+		}, wantRing: ringOuter},
 	}
-	enrolled := []api.ProjectUser{
-		{Project: api.ProjectRef{ID: 2, Name: "Libft"}},
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRing, gotNext := userCurrentRing(tc.quests)
+			if gotRing != tc.wantRing || gotNext != tc.want42Next {
+				t.Errorf("userCurrentRing() = (%d, %v), want (%d, %v)", gotRing, gotNext, tc.wantRing, tc.want42Next)
+			}
+		})
 	}
 
-	got := filterUnstartedCursusProjects(all, enrolled)
-	if len(got) != 4 {
-		t.Fatalf("expected 4 unstarted non-exam projects, got %d", len(got))
+	coordTests := []struct {
+		name   string
+		coords []float64
+		want   int
+	}{
+		{name: "libft ring 0", coords: []float64{3001, 3000}, want: 0},
+		{name: "gnl ring 1", coords: []float64{3001, 3165}, want: 1},
+		{name: "minishell ring 3", coords: []float64{3407, 3284}, want: 3},
+		{name: "cub3d ring 4", coords: []float64{2401, 2711}, want: 4},
+		{name: "libasm outer", coords: []float64{3960, 2468}, want: ringOuter},
+		{name: "zero coords unknown", coords: []float64{0, 0}, want: ringUnknown},
 	}
-	wantOrder := []string{"Born2beroot", "get_next_line", "AnotherZero", "ZeroXP"}
-	for i, want := range wantOrder {
-		if got[i].Name != want {
-			t.Errorf("index %d: got %q, want %q", i, got[i].Name, want)
-		}
+	for _, tc := range coordTests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ringFromCoordinates(tc.coords); got != tc.want {
+				t.Errorf("ringFromCoordinates(%v) = %d, want %d", tc.coords, got, tc.want)
+			}
+		})
 	}
 }
 
-func TestFilterSubscriptableProjects(t *testing.T) {
+func TestClassifyCampusProjectsAndStrictCampusFilter(t *testing.T) {
 	campus50 := 50
 	campus99 := 99
 	cursus21 := 21
+
 	all := []api.Project{
-		{ID: 1, Name: "Exam Rank 02", Exam: true, Difficulty: 0},
-		{ID: 2, Name: "Libft", Difficulty: 462, ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}}},
-		{
-			ID: 3, Name: "AlCu", Difficulty: 0,
-			Parent:          &api.ProjectRef{ID: 999, Name: "Rushes"}, // unmet parent -> excluded
-			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}},
-		},
-		{
-			ID: 4, Name: "OtherCampusOnly", Difficulty: 500,
-			ProjectSessions: []api.ProjectSession{{CampusID: &campus99, CursusID: &cursus21, IsSubscriptable: true}},
-		},
-		{
-			ID: 5, Name: "Unsubscriptable", Difficulty: 600,
-			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: false}},
-		},
-		{
-			ID: 6, Name: "get_next_line", Difficulty: 882,
-			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}},
-		},
-		{
-			ID: 7, Name: "minishell", Difficulty: 2814,
-			ProjectSessions: []api.ProjectSession{{CampusID: nil, CursusID: &cursus21, IsSubscriptable: true}},
-		},
+		{ID: 1, Name: "Exam Rank 02", Exam: true},
+		// Global-only session (campus_id: nil) -> MUST be excluded under strict campus 50!
+		{ID: 10, Name: "GlobalOnly", Slug: "global-only", Difficulty: 500, ProjectSessions: []api.ProjectSession{
+			{ID: 100, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+		}},
+		// Other campus only -> excluded
+		{ID: 11, Name: "ParisOnly", Slug: "paris-only", Difficulty: 500, ProjectSessions: []api.ProjectSession{
+			{ID: 101, CampusID: &campus99, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		// Rank 01 Kocaeli project -> goes to CurrentRing
+		{ID: 12, Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577, ProjectSessions: []api.ProjectSession{
+			{ID: 102, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 103, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		// Rank 03 Kocaeli project -> goes to OtherCampusProjects
+		{ID: 13, Name: "minishell", Slug: "42cursus-minishell", Difficulty: 2814, ProjectSessions: []api.ProjectSession{
+			{ID: 104, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 105, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		// Enrolled via 42next-push_swap -> 42cursus-push_swap sibling must be excluded!
+		{ID: 1471, Name: "push_swap", Slug: "42cursus-push_swap", Difficulty: 1855, ProjectSessions: []api.ProjectSession{
+			{ID: 106, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 107, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
 	}
 	enrolled := []api.ProjectUser{
-		{Project: api.ProjectRef{ID: 2, Name: "Libft"}},
+		{Project: api.ProjectRef{ID: 2687, Name: "push_swap", Slug: "42next-push_swap"}},
+	}
+	coords := map[int][]float64{
+		100: {3001, 3165},
+		102: {3001, 3165}, // Rank 01
+		104: {3407, 3284}, // Rank 03
+		106: {3000, 3330}, // Rank 02
 	}
 
-	got := filterSubscriptableProjects(all, enrolled, 50, 21, false)
-	if len(got) != 2 {
-		t.Fatalf("expected 2 subscriptable projects, got %d (%+v)", len(got), got)
+	inRing, other := classifyCampusProjects(all, enrolled, 50, 21, coords, 1, true, false)
+	if len(inRing) != 1 || inRing[0].Project.Name != "Born2beroot" {
+		t.Fatalf("expected only Born2beroot in Rank 01, got %+v", inRing)
 	}
-	if got[0].Name != "get_next_line" || got[1].Name != "minishell" {
-		t.Errorf("unexpected filtered projects: %+v", got)
+	if len(other) != 1 || other[0].Project.Name != "minishell" || other[0].Ring != 3 {
+		t.Fatalf("expected only minishell (Ring 3) in other campus projects, got %+v", other)
+	}
+}
+
+func TestRenderProjectNextGroupedResponsive(t *testing.T) {
+	res := &nextProjectsResult{
+		CurrentRing: 1,
+		CampusName:  "Kocaeli",
+		CurrentRingProjects: []rankedProject{
+			{Project: api.Project{Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577}, Ring: 1},
+		},
+		OtherCampusProjects: []rankedProject{
+			{Project: api.Project{Name: "minishell", Slug: "42cursus-minishell", Difficulty: 2814}, Ring: 3},
+			{Project: api.Project{Name: "libasm", Slug: "libasm", Difficulty: 966}, Ring: ringOuter},
+		},
+	}
+
+	for _, w := range []int{46, 76} {
+		t.Run(fmt.Sprintf("width_%d", w), func(t *testing.T) {
+			out := renderProjectNextGrouped(res, false, w)
+			for i, line := range strings.Split(out, "\n") {
+				if lw := lipgloss.Width(line); lw > w {
+					t.Errorf("width=%d line %d exceeds width (%d > %d): %q", w, i+1, lw, w, line)
+				}
+			}
+			if !strings.Contains(out, "YOUR RING · RANK 01 (1)") || !strings.Contains(out, "OTHER KOCAELI PROJECTS (2)") {
+				t.Errorf("missing expected grouped headers:\n%s", out)
+			}
+		})
 	}
 }
 

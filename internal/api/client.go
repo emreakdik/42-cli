@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ const (
 	ttlProject        = 10 * time.Minute
 	ttlTeams          = 1 * time.Minute
 	ttlCursusProjects = 15 * time.Minute
+	ttlGraphData      = 60 * time.Minute
 )
 
 var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
@@ -110,7 +112,7 @@ func WithTokenProvider(tp TokenProvider) Option {
 func NewClient(opts ...Option) *Client {
 	c := &Client{
 		baseURL:    defaultBaseURL,
-		httpClient: &http.Client{Timeout: 15 * time.Second},
+		httpClient: &http.Client{Timeout: 45 * time.Second},
 		limiter:    rate.NewLimiter(rate.Limit(defaultRateRPS), defaultRateBurst),
 	}
 	for _, opt := range opts {
@@ -263,17 +265,90 @@ func (c *Client) GetRegisterableProjects(ctx context.Context, userID int) ([]Pro
 	return projects, nil
 }
 
-// GetCursusProjects fetches up to 100 projects in a cursus.
+// GetCursusProjects fetches all pages of projects in a cursus and caches the combined slice.
 func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project, error) {
 	if cursusID <= 0 {
 		return nil, errors.New("cursus id must be positive")
 	}
-	var projects []Project
-	path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=100", cursusID)
-	if err := c.getJSON(ctx, path, ttlCursusProjects, &projects); err != nil {
-		return nil, fmt.Errorf("get projects for cursus %d: %w", cursusID, err)
+
+	cacheKey := fmt.Sprintf("CURSUS_ALL:%s/v2/cursus/%d/projects", c.baseURL, cursusID)
+	var all []Project
+	if c.cache != nil && !c.noCache {
+		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
+			return all, nil
+		}
 	}
-	return projects, nil
+
+	const pageSize = 100
+	const maxPages = 6
+	for page := 1; page <= maxPages; page++ {
+		path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
+		var batch []Project
+		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
+			return nil, fmt.Errorf("get projects for cursus %d (page %d): %w", cursusID, page, err)
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	if c.cache != nil {
+		_ = c.cache.Set(cacheKey, all, ttlGraphData)
+	}
+	return all, nil
+}
+
+// GetUserQuestsUsers fetches quest completion status (Common Core ranks) for a user.
+func (c *Client) GetUserQuestsUsers(ctx context.Context, userID int) ([]QuestUser, error) {
+	if userID <= 0 {
+		return nil, errors.New("user id must be positive")
+	}
+	var quests []QuestUser
+	path := fmt.Sprintf("/v2/users/%d/quests_users?page[size]=100", userID)
+	if err := c.getJSON(ctx, path, ttlLocationStats, &quests); err != nil {
+		return nil, fmt.Errorf("get quests_users for user %d: %w", userID, err)
+	}
+	return quests, nil
+}
+
+// GetProjectDataBySessions fetches Holy Graph coordinates for the given global project_session IDs.
+func (c *Client) GetProjectDataBySessions(ctx context.Context, sessionIDs []int) ([]ProjectData, error) {
+	seen := make(map[int]struct{}, len(sessionIDs))
+	var unique []int
+	for _, id := range sessionIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; !ok {
+			seen[id] = struct{}{}
+			unique = append(unique, id)
+		}
+	}
+	if len(unique) == 0 {
+		return nil, nil
+	}
+	sort.Ints(unique)
+
+	const batchSize = 60
+	var out []ProjectData
+	for start := 0; start < len(unique); start += batchSize {
+		end := start + batchSize
+		if end > len(unique) {
+			end = len(unique)
+		}
+		parts := make([]string, 0, end-start)
+		for _, id := range unique[start:end] {
+			parts = append(parts, strconv.Itoa(id))
+		}
+		path := "/v2/project_data?filter[project_session_id]=" + strings.Join(parts, ",") + "&page[size]=100"
+		var batch []ProjectData
+		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
+			return nil, fmt.Errorf("get project_data batch: %w", err)
+		}
+		out = append(out, batch...)
+	}
+	return out, nil
 }
 
 // RegisterProject registers a user for a project via POST /v2/projects/:id/register.

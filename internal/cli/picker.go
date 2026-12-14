@@ -140,29 +140,33 @@ func (m *pickerModel) ensureVisible() {
 }
 
 func (m pickerModel) View() string {
+	if m.canceled || m.chosen != nil {
+		return ""
+	}
+
 	accentStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
 	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
 	boldStyle := lipgloss.NewStyle().Bold(true)
 	normalStyle := lipgloss.NewStyle()
 
 	var b strings.Builder
-	b.WriteString(boldStyle.Render(m.title))
-	b.WriteString("  ")
-	b.WriteString(mutedStyle.Render("↑/↓ move · type to filter · Enter select · Esc cancel"))
-	b.WriteString("\n")
+	b.WriteString(boldStyle.Render(truncateRunes(m.title, m.width)))
+	b.WriteByte('\n')
+	b.WriteString(mutedStyle.Render(truncateRunes("↑/↓ move · type to filter · Enter select · Esc cancel", m.width)))
+	b.WriteByte('\n')
 
-	filterDisplay := m.query
-	if filterDisplay == "" {
-		b.WriteString(mutedStyle.Render("Filter: (type to search)"))
+	if m.query == "" {
+		b.WriteString(mutedStyle.Render(truncateRunes("Filter: (type to search)", m.width)))
 	} else {
+		filterText := truncateRunes(m.query, maxInt(4, m.width-8))
 		b.WriteString(accentStyle.Render("Filter: "))
-		b.WriteString(boldStyle.Render(filterDisplay))
+		b.WriteString(boldStyle.Render(filterText))
 	}
 	b.WriteString("\n\n")
 
 	if len(m.filtered) == 0 {
 		b.WriteString(mutedStyle.Render("  No matching items."))
-		b.WriteString("\n")
+		b.WriteByte('\n')
 		return b.String()
 	}
 
@@ -171,8 +175,8 @@ func (m pickerModel) View() string {
 		end = len(m.filtered)
 	}
 
-	badgeW := 18
-	titleW := clampInt(m.width-badgeW-8, 16, 36)
+	badgeW := clampInt(m.width/3, 10, 18)
+	titleW := clampInt(m.width-badgeW-5, 14, 42)
 
 	for i := m.offset; i < end; i++ {
 		item := m.filtered[i]
@@ -189,12 +193,13 @@ func (m pickerModel) View() string {
 		b.WriteString(prefix)
 		b.WriteString(titleStr)
 		b.WriteString(badgeStr)
-		b.WriteString("\n")
+		b.WriteByte('\n')
 	}
 
 	if len(m.filtered) > m.maxRows {
-		b.WriteString(mutedStyle.Render(fmt.Sprintf("  showing %d–%d of %d", m.offset+1, end, len(m.filtered))))
-		b.WriteString("\n")
+		footer := fmt.Sprintf("  showing %d–%d of %d", m.offset+1, end, len(m.filtered))
+		b.WriteString(mutedStyle.Render(truncateRunes(footer, m.width)))
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
