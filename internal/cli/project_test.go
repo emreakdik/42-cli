@@ -278,6 +278,41 @@ func TestRenderProjectNextGroupedResponsive(t *testing.T) {
 	}
 }
 
+func TestSelectRegisterPickerCandidates(t *testing.T) {
+	ring1 := []rankedProject{{Project: api.Project{ID: 1, Name: "get_next_line"}, Ring: 1}}
+	others := []rankedProject{{Project: api.Project{ID: 2, Name: "Born2beroot"}, Ring: 2}}
+
+	// 1. Current ring has items -> only current ring returned.
+	got1, title1 := selectRegisterPickerCandidates(&nextProjectsResult{
+		CurrentRing:         1,
+		CurrentRingProjects: ring1,
+		OtherCampusProjects: others,
+	}, false)
+	if len(got1) != 1 || got1[0].Project.Name != "get_next_line" || !strings.Contains(title1, "RANK 01") {
+		t.Errorf("unexpected current-ring selection: got=%+v title=%q", got1, title1)
+	}
+
+	// 2. Current ring empty -> falls back to other campus projects so picker opens.
+	got2, title2 := selectRegisterPickerCandidates(&nextProjectsResult{
+		CurrentRing:         1,
+		CurrentRingProjects: nil,
+		OtherCampusProjects: others,
+	}, false)
+	if len(got2) != 1 || got2[0].Project.Name != "Born2beroot" || !strings.Contains(title2, "other campus projects") {
+		t.Errorf("unexpected fallback selection: got=%+v title=%q", got2, title2)
+	}
+
+	// 3. includeAll == true -> returns combined list.
+	got3, title3 := selectRegisterPickerCandidates(&nextProjectsResult{
+		CurrentRing:         1,
+		CurrentRingProjects: ring1,
+		OtherCampusProjects: others,
+	}, true)
+	if len(got3) != 2 || !strings.Contains(title3, "all campus rings") {
+		t.Errorf("unexpected includeAll selection: got=%+v title=%q", got3, title3)
+	}
+}
+
 func TestRenderProjectListAndInfoResponsive(t *testing.T) {
 	mark := 100
 	val := true

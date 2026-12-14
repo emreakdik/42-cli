@@ -932,13 +932,8 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 		if err != nil {
 			return "", err
 		}
-		candidates := res.CurrentRingProjects
-		if mode == "next_all" {
-			candidates = append(append([]rankedProject(nil), res.CurrentRingProjects...), res.OtherCampusProjects...)
-		}
-		if len(candidates) == 0 && mode == "next" {
-			return "", fmt.Errorf("no unstarted projects left in %s (use --all to browse other rings)", formatRingTitle(res.CurrentRing))
-		}
+		candidates, dynamicTitle := selectRegisterPickerCandidates(res, mode == "next_all")
+		title = dynamicTitle
 		for _, rp := range candidates {
 			badge := fmt.Sprintf("%s · %d XP", formatRingBadge(rp.Ring), rp.Project.Difficulty)
 			items = append(items, PickerItem{
@@ -985,6 +980,25 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 		return "", err
 	}
 	return chosen.Value, nil
+}
+
+func selectRegisterPickerCandidates(res *nextProjectsResult, includeAll bool) ([]rankedProject, string) {
+	if res == nil {
+		return nil, "Select a project to register"
+	}
+	if includeAll {
+		combined := make([]rankedProject, 0, len(res.CurrentRingProjects)+len(res.OtherCampusProjects))
+		combined = append(combined, res.CurrentRingProjects...)
+		combined = append(combined, res.OtherCampusProjects...)
+		return combined, "Select a project to register (all campus rings)"
+	}
+	if len(res.CurrentRingProjects) > 0 {
+		return res.CurrentRingProjects, fmt.Sprintf("Select a project to register (%s)", formatRingTitle(res.CurrentRing))
+	}
+	if len(res.OtherCampusProjects) > 0 {
+		return res.OtherCampusProjects, fmt.Sprintf("%s complete/active — other campus projects", formatRingTitle(res.CurrentRing))
+	}
+	return nil, fmt.Sprintf("Select a project to register (%s)", formatRingTitle(res.CurrentRing))
 }
 
 func userCurrentRing(quests []api.QuestUser) (ring int, is42Next bool) {
