@@ -195,3 +195,66 @@ func TestClientCoalitionsAndLocationStats(t *testing.T) {
 		t.Errorf("unexpected stats: %+v", stats)
 	}
 }
+
+func TestClientGetMyUpcomingEvaluations(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/me/scale_teams" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("filter[future]") != "true" || r.URL.Query().Get("sort") != "begin_at" {
+			http.Error(w, "unexpected query: "+r.URL.RawQuery, http.StatusBadRequest)
+			return
+		}
+		_, _ = w.Write([]byte(`[
+			{
+				"id": 1001,
+				"scale_id": 55,
+				"begin_at": "2026-12-15T14:00:00.000Z",
+				"corrector": {"id": 10, "login": "yuakdik"},
+				"correcteds": [{"id": 20, "login": "peer1"}],
+				"scale": {"id": 55, "name": "push_swap", "duration": 1800},
+				"team": {"id": 9, "name": "peer1's group", "project_id": 1471, "repo_url": "git@vogsphere.42.fr:vogsphere/123"}
+			},
+			{
+				"id": 1002,
+				"scale_id": 56,
+				"begin_at": "2026-12-16T10:30:00.000Z",
+				"corrector": "invisible",
+				"correcteds": "invisible",
+				"scale": {"id": 56, "name": "ft_printf", "duration": 1800}
+			}
+		]`))
+	}))
+	defer srv.Close()
+
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	evals, err := cl.GetMyUpcomingEvaluations(context.Background())
+	if err != nil {
+		t.Fatalf("GetMyUpcomingEvaluations failed: %v", err)
+	}
+	if len(evals) != 2 {
+		t.Fatalf("expected 2 evaluations, got %d", len(evals))
+	}
+	if evals[0].CorrectorLogin() != "yuakdik" {
+		t.Errorf("expected corrector yuakdik, got %q", evals[0].CorrectorLogin())
+	}
+	if cl := evals[0].CorrectedLogins(); len(cl) != 1 || cl[0] != "peer1" {
+		t.Errorf("unexpected correcteds: %v", cl)
+	}
+	if evals[0].DisplayTitle() != "push_swap" {
+		t.Errorf("unexpected display title: %q", evals[0].DisplayTitle())
+	}
+	if evals[1].CorrectorLogin() != "invisible" {
+		t.Errorf("expected invisible corrector, got %q", evals[1].CorrectorLogin())
+	}
+	if cl := evals[1].CorrectedLogins(); len(cl) != 1 || cl[0] != "invisible" {
+		t.Errorf("expected invisible correcteds, got %v", cl)
+	}
+}

@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -110,7 +112,69 @@ func TestParseAndSumLogtime(t *testing.T) {
 	}
 }
 
-func TestRenderProfileCard(t *testing.T) {
+func TestRenderProfileCardAndEvaluations(t *testing.T) {
+	user, coals, stats, evals, now := sampleProfileFixture()
+
+	out := renderProfileCard(user, coals, stats, evals, true, 72, now)
+	for _, expect := range []string{
+		"Yunus Emre Akdik", "@yuakdik", "Ignatus",
+		"42cursus · Cadet · Kocaeli · Pool september 2026",
+		"OVERVIEW", "c1r2s3", "62 ₳", "2h 10m",
+		"LEVEL  1.45", "(Level 1 → 2)",
+		"UPCOMING EVALUATIONS (2)", "push_swap", "evaluating · peer1", "ft_printf", "evaluated · hidden",
+		"ACTIVE PROJECTS (1)", "in progress",
+		"RECENT COMPLETED", "libft", "125/100", "2026-11-20",
+		"TOP SKILLS", "Algorithms & AI", "Rigor",
+	} {
+		if !strings.Contains(out, expect) {
+			t.Errorf("expected profile card to contain %q, got:\n%s", expect, out)
+		}
+	}
+
+	// Empty evaluations state when showEvals is true.
+	emptyOut := renderProfileCard(user, coals, stats, nil, true, 72, now)
+	if !strings.Contains(emptyOut, "No upcoming evaluations") {
+		t.Errorf("expected empty evaluations message, got:\n%s", emptyOut)
+	}
+}
+
+func TestRenderProfileCardResponsiveWidths(t *testing.T) {
+	user, coals, stats, evals, now := sampleProfileFixture()
+
+	widths := []int{44, 58, 72, 86}
+	for _, w := range widths {
+		t.Run(fmt.Sprintf("width_%d", w), func(t *testing.T) {
+			out := renderProfileCard(user, coals, stats, evals, true, w, now)
+			lines := strings.Split(out, "\n")
+			for idx, line := range lines {
+				if lw := lipgloss.Width(line); lw > w {
+					t.Errorf("width=%d line %d exceeds target width (%d > %d): %q", w, idx+1, lw, w, line)
+				}
+			}
+
+			// Verify LEVEL bar and suffix stay on a single line.
+			foundLevelLine := false
+			for i, line := range lines {
+				if strings.HasPrefix(line, "LEVEL ") {
+					if i+1 >= len(lines) {
+						t.Fatalf("missing level bar line after header")
+					}
+					barLine := lines[i+1]
+					if !strings.Contains(barLine, "%") || (!strings.Contains(barLine, "(Level ") && !strings.Contains(barLine, "(L")) {
+						t.Errorf("width=%d expected LEVEL bar and suffix on single line, got: %q", w, barLine)
+					}
+					foundLevelLine = true
+					break
+				}
+			}
+			if !foundLevelLine {
+				t.Errorf("width=%d missing LEVEL section", w)
+			}
+		})
+	}
+}
+
+func sampleProfileFixture() (*api.User, []api.Coalition, map[string]string, []api.ScaleTeam, time.Time) {
 	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.UTC)
 	host := "c1r2s3"
 	grade := "Cadet"
@@ -147,19 +211,21 @@ func TestRenderProfileCard(t *testing.T) {
 	}
 	coals := []api.Coalition{{ID: 1, Name: "Ignatus", Color: "#E05A2B"}}
 	stats := map[string]string{"2026-12-14": "02:10:00.000000"}
-
-	out := renderProfileCard(user, coals, stats, now)
-	for _, expect := range []string{
-		"Yunus Emre Akdik", "@yuakdik", "Ignatus",
-		"42cursus · Cadet · Kocaeli · Pool september 2026",
-		"OVERVIEW", "c1r2s3", "62 ₳", "2h 10m",
-		"LEVEL  1.45", "(Level 1 → 2)",
-		"ACTIVE PROJECTS (1)", "push_swap", "in progress",
-		"RECENT COMPLETED", "libft", "125/100", "2026-11-20",
-		"TOP SKILLS", "Algorithms & AI", "Rigor",
-	} {
-		if !strings.Contains(out, expect) {
-			t.Errorf("expected profile card to contain %q, got:\n%s", expect, out)
-		}
+	evals := []api.ScaleTeam{
+		{
+			ID:         1001,
+			BeginAt:    now.Add(3 * time.Hour),
+			Corrector:  json.RawMessage(`{"id":101,"login":"yuakdik"}`),
+			Correcteds: json.RawMessage(`[{"id":202,"login":"peer1"}]`),
+			Scale:      &api.ScaleSummary{ID: 1, Name: "push_swap", Duration: 1800},
+		},
+		{
+			ID:         1002,
+			BeginAt:    now.Add(24 * time.Hour),
+			Corrector:  json.RawMessage(`"invisible"`),
+			Correcteds: json.RawMessage(`"invisible"`),
+			Scale:      &api.ScaleSummary{ID: 2, Name: "ft_printf", Duration: 1800},
+		},
 	}
+	return user, coals, stats, evals, now
 }

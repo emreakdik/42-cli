@@ -2,6 +2,7 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
@@ -120,6 +121,99 @@ type Coalition struct {
 	Color    string `json:"color"`
 	Score    int    `json:"score"`
 	ImageURL string `json:"image_url"`
+}
+
+// ScaleTeam describes a peer evaluation session from /v2/me/scale_teams.
+// Note that Corrector and Correcteds may be the JSON string "invisible"
+// before the evaluation reveal window.
+type ScaleTeam struct {
+	ID         int             `json:"id"`
+	ScaleID    int             `json:"scale_id"`
+	BeginAt    time.Time       `json:"begin_at"`
+	FilledAt   *time.Time      `json:"filled_at"`
+	FinalMark  *int            `json:"final_mark"`
+	Comment    *string         `json:"comment"`
+	Corrector  json.RawMessage `json:"corrector"`
+	Correcteds json.RawMessage `json:"correcteds"`
+	Scale      *ScaleSummary   `json:"scale"`
+	Team       *ScaleTeamTeam  `json:"team"`
+}
+
+// ScaleSummary holds summary metadata about an evaluation scale.
+type ScaleSummary struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Duration int    `json:"duration"`
+}
+
+// ScaleTeamTeam holds team details embedded in a ScaleTeam.
+type ScaleTeamTeam struct {
+	ID                int        `json:"id"`
+	Name              string     `json:"name"`
+	ProjectID         int        `json:"project_id"`
+	RepoURL           string     `json:"repo_url"`
+	ProjectGitlabPath string     `json:"project_gitlab_path"`
+	Users             []TeamUser `json:"users"`
+}
+
+// TeamUser identifies a student member of a project team.
+type TeamUser struct {
+	ID     int    `json:"id"`
+	Login  string `json:"login"`
+	Leader bool   `json:"leader"`
+}
+
+// CorrectorLogin returns the evaluator login, "invisible" if unrevealed, or "".
+func (s ScaleTeam) CorrectorLogin() string {
+	if len(s.Corrector) == 0 {
+		return ""
+	}
+	var str string
+	if err := json.Unmarshal(s.Corrector, &str); err == nil {
+		return str
+	}
+	var obj struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(s.Corrector, &obj); err == nil {
+		return obj.Login
+	}
+	return ""
+}
+
+// CorrectedLogins returns the evaluated student logins, or ["invisible"] if unrevealed.
+func (s ScaleTeam) CorrectedLogins() []string {
+	if len(s.Correcteds) == 0 {
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(s.Correcteds, &str); err == nil && str != "" {
+		return []string{str}
+	}
+	var objs []struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(s.Correcteds, &objs); err == nil {
+		logins := make([]string, 0, len(objs))
+		for _, o := range objs {
+			if o.Login != "" {
+				logins = append(logins, o.Login)
+			}
+		}
+		return logins
+	}
+	return nil
+}
+
+// DisplayTitle returns the best human-readable title for the evaluation.
+func (s ScaleTeam) DisplayTitle() string {
+	if s.Scale != nil && strings.TrimSpace(s.Scale.Name) != "" {
+		return s.Scale.Name
+	}
+	if s.Team != nil && strings.TrimSpace(s.Team.Name) != "" {
+		return s.Team.Name
+	}
+	return fmt.Sprintf("Evaluation #%d", s.ID)
 }
 
 // APIError represents a non-2xx HTTP response returned by the 42 API.

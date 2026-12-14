@@ -29,6 +29,7 @@ const (
 	ttlProfile       = 2 * time.Minute
 	ttlCoalitions    = 10 * time.Minute
 	ttlLocationStats = 5 * time.Minute
+	ttlEvaluations   = 1 * time.Minute
 )
 
 var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
@@ -160,6 +161,16 @@ func (c *Client) GetUserLocationStats(ctx context.Context, userID int) (map[stri
 		return nil, fmt.Errorf("get location stats for user %d: %w", userID, err)
 	}
 	return stats, nil
+}
+
+// GetMyUpcomingEvaluations fetches upcoming peer evaluations via GET /v2/me/scale_teams.
+func (c *Client) GetMyUpcomingEvaluations(ctx context.Context) ([]ScaleTeam, error) {
+	var evals []ScaleTeam
+	path := "/v2/me/scale_teams?filter[future]=true&sort=begin_at"
+	if err := c.getJSON(ctx, path, ttlEvaluations, &evals); err != nil {
+		return nil, fmt.Errorf("get upcoming evaluations: %w", err)
+	}
+	return evals, nil
 }
 
 func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, dst any) error {
