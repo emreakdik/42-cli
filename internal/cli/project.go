@@ -314,6 +314,7 @@ type rankedProject struct {
 
 type nextProjectsResult struct {
 	CurrentRing         int             `json:"current_ring"`
+	Track               string          `json:"track,omitempty"`
 	CampusName          string          `json:"campus_name,omitempty"`
 	CurrentRingProjects []rankedProject `json:"current_ring_projects"`
 	OtherCampusProjects []rankedProject `json:"other_campus_projects"`
@@ -361,9 +362,15 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 		}
 	}
 
+	track := "42cursus"
+	if is42Next {
+		track = "42next"
+	}
+
 	inRing, otherRings := classifyCampusProjects(all, enrolled, campusID, cursusID, coordBySession, currentRing, is42Next, includeAll)
 	return &nextProjectsResult{
 		CurrentRing:         currentRing,
+		Track:               track,
 		CampusName:          campusName,
 		CurrentRingProjects: inRing,
 		OtherCampusProjects: otherRings,
@@ -1119,8 +1126,31 @@ func classifyCampusProjects(
 			}
 		}
 
-		ring := ringFromCoordinates(coordBySession[globalSessionID(p)])
-		if ring == ringUnknown {
+		coordRing := ringFromCoordinates(coordBySession[globalSessionID(p)])
+		ring := coordRing
+		if !includeAll {
+			if is42Next {
+				if r, ok := nextTrackRing(base); ok {
+					ring = r
+				} else if coordRing >= 0 && coordRing <= 6 {
+					// Legacy classic-only Common Core project is unavailable in 42next.
+					continue
+				} else if ring == ringUnknown {
+					if inherited, ok := ringByBaseName[base]; ok {
+						ring = inherited
+					}
+				}
+			} else {
+				if is42NextOnlyProject(p.Slug, base) && coordRing == ringUnknown {
+					continue
+				}
+				if ring == ringUnknown {
+					if inherited, ok := ringByBaseName[base]; ok {
+						ring = inherited
+					}
+				}
+			}
+		} else if ring == ringUnknown {
 			if inherited, ok := ringByBaseName[base]; ok {
 				ring = inherited
 			}
@@ -1165,13 +1195,70 @@ func classifyCampusProjects(
 	return inCurrentRing, otherRings
 }
 
-func shouldPreferCandidate(newSlug, existingSlug string, is42Next bool) bool {
-	newIsNext := strings.HasPrefix(strings.ToLower(newSlug), "42next-")
-	oldIsNext := strings.HasPrefix(strings.ToLower(existingSlug), "42next-")
-	if is42Next {
-		return newIsNext && !oldIsNext
+func nextTrackRing(base string) (int, bool) {
+	if strings.HasPrefix(base, "python-module-") {
+		return 2, true
 	}
-	return !newIsNext && oldIsNext
+	switch base {
+	case "libft":
+		return 0, true
+	case "get-next-line", "ft-printf", "push-swap":
+		return 1, true
+	case "born2beroot", "a-maze-ing":
+		return 2, true
+	case "codexion", "fly-in", "call-me-maybe":
+		return 3, true
+	case "rag-against-the-machine", "pac-man", "netpractice":
+		return 4, true
+	case "agent-smith", "tree-nity", "the-answer-protocol", "inception":
+		return 5, true
+	case "ft-transcendence", "42-collaborative-resume", "ft-resume":
+		return 6, true
+	default:
+		return 0, false
+	}
+}
+
+func is42NextOnlyProject(slug, base string) bool {
+	if strings.HasPrefix(strings.ToLower(slug), "42next-") {
+		return true
+	}
+	if strings.HasPrefix(base, "python-module-") {
+		return true
+	}
+	switch base {
+	case "a-maze-ing", "codexion", "fly-in", "call-me-maybe",
+		"rag-against-the-machine", "pac-man", "agent-smith", "tree-nity", "the-answer-protocol":
+		return true
+	default:
+		return false
+	}
+}
+
+func slugTrackScore(slug string, is42Next bool) int {
+	lower := strings.ToLower(slug)
+	isNext := strings.HasPrefix(lower, "42next-")
+	isCursus := strings.HasPrefix(lower, "42cursus-")
+	if is42Next {
+		if isNext {
+			return 3
+		}
+		if !isCursus {
+			return 2
+		}
+		return 1
+	}
+	if isCursus {
+		return 3
+	}
+	if !isNext {
+		return 2
+	}
+	return 1
+}
+
+func shouldPreferCandidate(newSlug, existingSlug string, is42Next bool) bool {
+	return slugTrackScore(newSlug, is42Next) > slugTrackScore(existingSlug, is42Next)
 }
 
 func ringSortKey(r int) int {
@@ -1400,8 +1487,8 @@ func renderProjectNextGrouped(res *nextProjectsResult, showAll bool, width int) 
 
 	// Section 1: Current Ring (registerable right now on student's campus).
 	ringLabel := formatRingTitle(res.CurrentRing)
-	if res.CampusName != "" {
-		ringLabel = fmt.Sprintf("YOUR RING · %s (%d)", ringLabel, len(res.CurrentRingProjects))
+	if res.Track != "" {
+		ringLabel = fmt.Sprintf("YOUR RING · %s · %s (%d)", ringLabel, res.Track, len(res.CurrentRingProjects))
 	} else {
 		ringLabel = fmt.Sprintf("YOUR RING · %s (%d)", ringLabel, len(res.CurrentRingProjects))
 	}

@@ -168,35 +168,48 @@ func TestUserCurrentRingAndCoordinates(t *testing.T) {
 	}
 }
 
-func TestClassifyCampusProjectsAndStrictCampusFilter(t *testing.T) {
+func TestClassifyCampusProjectsDualTracks(t *testing.T) {
 	campus50 := 50
 	campus99 := 99
 	cursus21 := 21
 
 	all := []api.Project{
 		{ID: 1, Name: "Exam Rank 02", Exam: true},
-		// Global-only session (campus_id: nil) -> MUST be excluded under strict campus 50!
+		// Global-only session (campus_id: nil) -> MUST be excluded under strict campus 50.
 		{ID: 10, Name: "GlobalOnly", Slug: "global-only", Difficulty: 500, ProjectSessions: []api.ProjectSession{
 			{ID: 100, CampusID: nil, CursusID: nil, IsSubscriptable: true},
 		}},
-		// Other campus only -> excluded
+		// Other campus only -> excluded.
 		{ID: 11, Name: "ParisOnly", Slug: "paris-only", Difficulty: 500, ProjectSessions: []api.ProjectSession{
 			{ID: 101, CampusID: &campus99, CursusID: &cursus21, IsSubscriptable: true},
 		}},
-		// Rank 01 Kocaeli project -> goes to CurrentRing
-		{ID: 12, Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577, ProjectSessions: []api.ProjectSession{
+		// Classic Born2beroot (Rank 01 in classic) + 42next-born2beroot (Rank 02 in 42next).
+		{ID: 1994, Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577, ProjectSessions: []api.ProjectSession{
 			{ID: 102, CampusID: nil, CursusID: nil, IsSubscriptable: true},
 			{ID: 103, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
 		}},
-		// Rank 03 Kocaeli project -> goes to OtherCampusProjects
-		{ID: 13, Name: "minishell", Slug: "42cursus-minishell", Difficulty: 2814, ProjectSessions: []api.ProjectSession{
+		{ID: 2686, Name: "Born2beroot", Slug: "42next-born2beroot", Difficulty: 577, ProjectSessions: []api.ProjectSession{
 			{ID: 104, CampusID: nil, CursusID: nil, IsSubscriptable: true},
 			{ID: 105, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
 		}},
-		// Enrolled via 42next-push_swap -> 42cursus-push_swap sibling must be excluded!
-		{ID: 1471, Name: "push_swap", Slug: "42cursus-push_swap", Difficulty: 1855, ProjectSessions: []api.ProjectSession{
+		// Legacy classic-only Rank 03 project -> excluded in 42next, kept in classic!
+		{ID: 1331, Name: "minishell", Slug: "42cursus-minishell", Difficulty: 2814, ProjectSessions: []api.ProjectSession{
 			{ID: 106, CampusID: nil, CursusID: nil, IsSubscriptable: true},
 			{ID: 107, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		// 42next-only Rank 03 project (both bare and 42cursus-* variant) -> 42next prefers bare slug; classic excludes!
+		{ID: 2689, Name: "Call Me Maybe", Slug: "call-me-maybe", Difficulty: 1764, ProjectSessions: []api.ProjectSession{
+			{ID: 108, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 109, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		{ID: 2745, Name: "Call Me Maybe", Slug: "42cursus-call-me-maybe", Difficulty: 1764, ProjectSessions: []api.ProjectSession{
+			{ID: 110, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 111, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		}},
+		// Enrolled via 42next-push_swap -> 42cursus-push_swap sibling must be excluded!
+		{ID: 1471, Name: "push_swap", Slug: "42cursus-push_swap", Difficulty: 1855, ProjectSessions: []api.ProjectSession{
+			{ID: 112, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 113, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
 		}},
 	}
 	enrolled := []api.ProjectUser{
@@ -204,17 +217,36 @@ func TestClassifyCampusProjectsAndStrictCampusFilter(t *testing.T) {
 	}
 	coords := map[int][]float64{
 		100: {3001, 3165},
-		102: {3001, 3165}, // Rank 01
-		104: {3407, 3284}, // Rank 03
-		106: {3000, 3330}, // Rank 02
+		102: {3001, 3165}, // Classic Born2beroot Rank 01
+		104: {0, 0},       // 42next-born2beroot has [0,0] in 42 API
+		106: {3407, 3284}, // Classic minishell Rank 03
+		108: {0, 0},
+		110: {0, 0},
+		112: {3000, 3330},
 	}
 
-	inRing, other := classifyCampusProjects(all, enrolled, 50, 21, coords, 1, true, false)
-	if len(inRing) != 1 || inRing[0].Project.Name != "Born2beroot" {
-		t.Fatalf("expected only Born2beroot in Rank 01, got %+v", inRing)
+	// 1. 42next track (student in Rank 01): Rank 01 should be EMPTY, Born2beroot is in Rank 02, minishell is excluded, call-me-maybe prefers bare slug in Rank 03.
+	inRingNext, otherNext := classifyCampusProjects(all, enrolled, 50, 21, coords, 1, true, false)
+	if len(inRingNext) != 0 {
+		t.Fatalf("42next Rank 01 expected empty (all enrolled), got %+v", inRingNext)
 	}
-	if len(other) != 1 || other[0].Project.Name != "minishell" || other[0].Ring != 3 {
-		t.Fatalf("expected only minishell (Ring 3) in other campus projects, got %+v", other)
+	if len(otherNext) != 2 {
+		t.Fatalf("42next expected 2 other projects (Born2beroot R2, Call Me Maybe R3), got %d (%+v)", len(otherNext), otherNext)
+	}
+	if otherNext[0].Project.Slug != "42next-born2beroot" || otherNext[0].Ring != 2 {
+		t.Errorf("expected 42next-born2beroot in Rank 02, got %+v", otherNext[0])
+	}
+	if otherNext[1].Project.Slug != "call-me-maybe" || otherNext[1].Ring != 3 {
+		t.Errorf("expected call-me-maybe in Rank 03, got %+v", otherNext[1])
+	}
+
+	// 2. Classic 42cursus track (student in Rank 01): Born2beroot is in Rank 01, minishell in Rank 03, call-me-maybe excluded!
+	inRingClassic, otherClassic := classifyCampusProjects(all, enrolled, 50, 21, coords, 1, false, false)
+	if len(inRingClassic) != 1 || inRingClassic[0].Project.Slug != "born2beroot" {
+		t.Fatalf("classic Rank 01 expected born2beroot, got %+v", inRingClassic)
+	}
+	if len(otherClassic) != 1 || otherClassic[0].Project.Slug != "42cursus-minishell" || otherClassic[0].Ring != 3 {
+		t.Fatalf("classic other expected 42cursus-minishell in Rank 03, got %+v", otherClassic)
 	}
 }
 
