@@ -29,9 +29,17 @@ intra eval list               # Mostrar próximas avaliações
 intra slot list               # Gerenciar slots de avaliação
 ```
 
+## Projetos relacionados
+
+- **[42ExamPractice](https://github.com/emreakdik/42ExamPractice)** — Um shell de prática feito para ajudar você a se preparar melhor para os exames da 42.
+
 ## Contribuição
 
 Contribuições, relatos de bugs e traduções são bem-vindos. Sinta-se à vontade para abrir uma issue ou enviar um pull request.
+
+## Autor
+
+Criado por **[Emre Akdik](https://github.com/emreakdik)** (`@emreakdik`).
 
 ## Licença
 

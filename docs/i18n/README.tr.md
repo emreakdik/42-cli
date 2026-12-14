@@ -29,9 +29,17 @@ intra eval list               # Yaklaşan değerlendirmeleri göster
 intra slot list               # Değerlendirme slotlarını yönet
 ```
 
+## İlgili Projeler
+
+- **[42ExamPractice](https://github.com/emreakdik/42ExamPractice)** — 42 sınavlarına daha iyi hazırlanabilmeniz için tasarlanmış pratik shell aracı.
+
 ## Katkıda Bulunma
 
 Katkılar, hata bildirimleri ve çeviriler her zaman memnuniyetle karşılanır. Bir issue açabilir veya pull request gönderebilirsiniz.
+
+## Geliştirici
+
+**[Emre Akdik](https://github.com/emreakdik)** (`@emreakdik`) tarafından geliştirilmektedir.
 
 ## Lisans
 
