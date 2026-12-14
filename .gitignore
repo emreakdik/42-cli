@@ -1,0 +1,15 @@
+# Binaries & build output
+bin/
+dist/
+*.test
+coverage.out
+
+# Local secrets & configuration (never commit credentials)
+.env
+*.env
+config.json
+tokens.json
+
+# OS artifacts
+.DS_Store
+Thumbs.db

@@ -1,0 +1,44 @@
+version: 2
+
+project_name: 42-cli
+
+before:
+  hooks:
+    - go mod tidy
+    - go test -race ./...
+
+builds:
+  - id: intra
+    main: ./cmd/intra
+    binary: intra
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X github.com/emreakdik/42-cli/internal/version.Version={{.Version}}
+      - -X github.com/emreakdik/42-cli/internal/version.Commit={{.ShortCommit}}
+      - -X github.com/emreakdik/42-cli/internal/version.Date={{.Date}}
+
+archives:
+  - id: default
+    builds:
+      - intra
+    format: tar.gz
+    name_template: "42-cli_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+
+release:
+  github:
+    owner: emreakdik
+    name: 42-cli

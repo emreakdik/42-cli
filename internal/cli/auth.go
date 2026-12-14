@@ -1,0 +1,272 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/config"
+)
+
+type loginFlags struct {
+	clientID     string
+	clientSecret string
+	redirectURI  string
+	reconfigure  bool
+}
+
+func newAuthCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "auth",
+		Short: "Authenticate and manage 42 Intra OAuth2 credentials",
+	}
+
+	cmd.AddCommand(
+		newAuthLoginCmd(),
+		newAuthStatusCmd(),
+		newAuthLogoutCmd(),
+	)
+	return cmd
+}
+
+func newAuthLoginCmd() *cobra.Command {
+	flags := &loginFlags{}
+	cmd := &cobra.Command{
+		Use:   "login",
+		Short: "Log in to 42 Intra via OAuth2 browser flow",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runAuthLogin(cmd.Context(), flags, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+
+	cmd.Flags().StringVar(&flags.clientID, "client-id", "", "42 API application UID")
+	cmd.Flags().StringVar(&flags.clientSecret, "client-secret", "", "42 API application secret")
+	cmd.Flags().StringVar(&flags.redirectURI, "redirect-uri", "", "OAuth2 redirect URI registered on Intra")
+	cmd.Flags().BoolVar(&flags.reconfigure, "reconfigure", false, "Prompt for new application credentials even if already saved")
+	return cmd
+}
+
+func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, out io.Writer) error {
+	store, err := config.NewDefaultStore()
+	if err != nil {
+		return err
+	}
+
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		if !errors.Is(err, config.ErrNotFound) {
+			return err
+		}
+		d := config.DefaultConfig()
+		cfg = &d
+	}
+
+	if flags.clientID != "" {
+		cfg.ClientID = flags.clientID
+	}
+	if flags.clientSecret != "" {
+		cfg.ClientSecret = flags.clientSecret
+	}
+	if flags.redirectURI != "" {
+		cfg.RedirectURI = flags.redirectURI
+	}
+
+	if flags.reconfigure || cfg.ClientID == "" || cfg.ClientSecret == "" {
+		reader := bufio.NewReader(in)
+		if cfg.ClientID == "" || flags.reconfigure {
+			val, err := promptValue(reader, out, "42 API Client UID", cfg.ClientID)
+			if err != nil {
+				return err
+			}
+			cfg.ClientID = val
+		}
+		if cfg.ClientSecret == "" || flags.reconfigure {
+			val, err := promptValue(reader, out, "42 API Client Secret", "")
+			if err != nil {
+				return err
+			}
+			if val != "" {
+				cfg.ClientSecret = val
+			}
+		}
+		if flags.reconfigure && flags.redirectURI == "" {
+			val, err := promptValue(reader, out, "Redirect URI", cfg.RedirectURI)
+			if err != nil {
+				return err
+			}
+			if val != "" {
+				cfg.RedirectURI = val
+			}
+		}
+	}
+
+	cfg.Normalize()
+	if cfg.ClientID == "" || cfg.ClientSecret == "" {
+		return errors.New("both client_id and client_secret are required")
+	}
+
+	if err := store.SaveConfig(cfg); err != nil {
+		return fmt.Errorf("save config: %w", err)
+	}
+
+	loginCtx, cancel := context.WithTimeout(parentCtx, 3*time.Minute)
+	defer cancel()
+
+	authClient := auth.NewClient(nil)
+	tok, err := authClient.Login(loginCtx, cfg, auth.OpenBrowser, out)
+	if err != nil {
+		return err
+	}
+	if err := store.SaveToken(tok); err != nil {
+		return fmt.Errorf("save token: %w", err)
+	}
+
+	// Single confirmation request to verify identity after login.
+	verifyCtx, verifyCancel := context.WithTimeout(parentCtx, 15*time.Second)
+	defer verifyCancel()
+
+	apiClient := api.NewClient(
+		api.WithBaseURL(cfg.APIBaseURL),
+		api.WithTokenProvider(&storedTokenProvider{
+			store:      store,
+			cfg:        cfg,
+			authClient: authClient,
+		}),
+	)
+	me, err := apiClient.GetMe(verifyCtx)
+	if err != nil {
+		fmt.Fprintf(out, "Logged in and token saved to %s (could not fetch /v2/me: %v)\n", store.TokenPath(), err)
+		return nil
+	}
+
+	fmt.Fprintf(out, "Logged in as %s (%s)\n", me.Login, me.DisplayName)
+	return nil
+}
+
+func newAuthStatusCmd() *cobra.Command {
+	var verify bool
+	cmd := &cobra.Command{
+		Use:   "status",
+		Short: "Show current authentication and configuration status",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runAuthStatus(cmd.Context(), verify, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVar(&verify, "verify", false, "Verify active access token against /oauth/token/info")
+	return cmd
+}
+
+func runAuthStatus(ctx context.Context, verify bool, out io.Writer) error {
+	store, err := config.NewDefaultStore()
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(out, "Config dir:   %s\n", store.Dir())
+
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			fmt.Fprintln(out, "Config:       not configured (run 'intra auth login')")
+			return nil
+		}
+		return err
+	}
+
+	fmt.Fprintf(out, "Client UID:   %s\n", cfg.ClientID)
+	fmt.Fprintf(out, "Client Secret:%s\n", " "+cfg.RedactedSecret())
+	fmt.Fprintf(out, "Redirect URI: %s\n", cfg.RedirectURI)
+	fmt.Fprintf(out, "API Base URL: %s\n", cfg.APIBaseURL)
+
+	tok, err := store.LoadToken()
+	if err != nil {
+		if errors.Is(err, config.ErrNotFound) {
+			fmt.Fprintln(out, "Session:      not logged in (run 'intra auth login')")
+			return nil
+		}
+		return err
+	}
+
+	status := "active"
+	if tok.IsExpired(0) {
+		status = "expired (will refresh on next request)"
+	}
+	fmt.Fprintf(out, "Session:      %s\n", status)
+	if !tok.ExpiresAt.IsZero() {
+		fmt.Fprintf(out, "Expires at:   %s\n", tok.ExpiresAt.Local().Format(time.RFC3339))
+	}
+	if len(tok.Scopes) > 0 {
+		fmt.Fprintf(out, "Scopes:       %s\n", strings.Join(tok.Scopes, " "))
+	}
+
+	if verify {
+		verifyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		info, err := auth.NewClient(nil).TokenInfo(verifyCtx, cfg, tok.AccessToken)
+		if err != nil {
+			return fmt.Errorf("verify token: %w", err)
+		}
+		fmt.Fprintf(out, "Token check:  valid (owner id=%d, expires in %ds, scopes=%s)\n",
+			info.ResourceOwnerID, info.ExpiresInSeconds, strings.Join(info.Scopes, " "))
+	}
+	return nil
+}
+
+func newAuthLogoutCmd() *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{
+		Use:   "logout",
+		Short: "Remove saved OAuth2 tokens",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			store, err := config.NewDefaultStore()
+			if err != nil {
+				return err
+			}
+			if err := store.DeleteToken(); err != nil {
+				return err
+			}
+			if all {
+				if err := store.DeleteConfig(); err != nil {
+					return err
+				}
+				fmt.Fprintln(cmd.OutOrStdout(), "Removed saved tokens and application config.")
+				return nil
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), "Logged out (saved OAuth tokens removed).")
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&all, "all", false, "Also remove saved client_id/client_secret config")
+	return cmd
+}
+
+func promptValue(reader *bufio.Reader, out io.Writer, label, current string) (string, error) {
+	if current != "" {
+		fmt.Fprintf(out, "%s [%s]: ", label, current)
+	} else {
+		fmt.Fprintf(out, "%s: ", label)
+	}
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return "", fmt.Errorf("read %s: %w", label, err)
+	}
+	val := strings.TrimSpace(line)
+	if val == "" {
+		return current, nil
+	}
+	return val, nil
+}
+
+func init() {
+	// Ensure unused os import stays clean if stdout defaults are inspected.
+	_ = os.Stdout
+}
