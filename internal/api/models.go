@@ -156,6 +156,14 @@ type ScaleTeam struct {
 	Correcteds json.RawMessage `json:"correcteds"`
 	Scale      *ScaleSummary   `json:"scale"`
 	Team       *ScaleTeamTeam  `json:"team"`
+	Flag       *ScaleFlag      `json:"flag"`
+}
+
+// ScaleFlag describes the evaluation outcome flag (e.g., Ok, Outstanding project).
+type ScaleFlag struct {
+	ID       int    `json:"id"`
+	Name     string `json:"name"`
+	Positive bool   `json:"positive"`
 }
 
 // ScaleSummary holds summary metadata about an evaluation scale.
@@ -348,6 +356,84 @@ type ProjectData struct {
 	Coordinates      []float64 `json:"coordinates"`
 	Kind             string    `json:"kind"`
 	ProjectSessionID int       `json:"project_session_id"`
+}
+
+// Slot represents a 15-minute evaluation availability slot from /v2/me/slots or /v2/projects/:id/slots.
+type Slot struct {
+	ID        int             `json:"id"`
+	BeginAt   time.Time       `json:"begin_at"`
+	EndAt     time.Time       `json:"end_at"`
+	ScaleTeam json.RawMessage `json:"scale_team"`
+	User      json.RawMessage `json:"user"`
+}
+
+// IsBooked reports whether this slot is reserved for an evaluation.
+func (s Slot) IsBooked() bool {
+	trimmed := strings.TrimSpace(string(s.ScaleTeam))
+	return trimmed != "" && trimmed != "null"
+}
+
+// IsInvisibleBooking reports whether the booked scale_team is hidden as "invisible".
+func (s Slot) IsInvisibleBooking() bool {
+	var str string
+	return json.Unmarshal(s.ScaleTeam, &str) == nil && str == "invisible"
+}
+
+// ScaleTeamID returns the booked scale_team ID if present as an object, or 0.
+func (s Slot) ScaleTeamID() int {
+	var obj struct {
+		ID int `json:"id"`
+	}
+	if err := json.Unmarshal(s.ScaleTeam, &obj); err == nil {
+		return obj.ID
+	}
+	return 0
+}
+
+// UserLogin returns the slot owner's login, "invisible", or "".
+func (s Slot) UserLogin() string {
+	if len(s.User) == 0 {
+		return ""
+	}
+	var str string
+	if err := json.Unmarshal(s.User, &str); err == nil {
+		return str
+	}
+	var obj struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(s.User, &obj); err == nil {
+		return obj.Login
+	}
+	return ""
+}
+
+// Event describes a 42 campus event returned by /v2/campus/:id/events.
+type Event struct {
+	ID             int       `json:"id"`
+	Name           string    `json:"name"`
+	Description    string    `json:"description"`
+	Location       string    `json:"location"`
+	Kind           string    `json:"kind"`
+	MaxPeople      *int      `json:"max_people"`
+	NbrSubscribers int       `json:"nbr_subscribers"`
+	BeginAt        time.Time `json:"begin_at"`
+	EndAt          time.Time `json:"end_at"`
+	CampusIDs      []int     `json:"campus_ids"`
+	CursusIDs      []int     `json:"cursus_ids"`
+}
+
+// IsFull reports whether the event has reached its maximum capacity.
+func (e Event) IsFull() bool {
+	return e.MaxPeople != nil && *e.MaxPeople > 0 && e.NbrSubscribers >= *e.MaxPeople
+}
+
+// EventUser links a student to an event via /v2/users/:id/events_users or /v2/events_users.
+type EventUser struct {
+	ID      int   `json:"id"`
+	EventID int   `json:"event_id"`
+	UserID  int   `json:"user_id"`
+	Event   Event `json:"event"`
 }
 
 // APIError represents a non-2xx HTTP response returned by the 42 API.

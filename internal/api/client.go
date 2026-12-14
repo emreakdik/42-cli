@@ -35,6 +35,8 @@ const (
 	ttlEvaluations    = 1 * time.Minute
 	ttlProject        = 10 * time.Minute
 	ttlTeams          = 1 * time.Minute
+	ttlSlots          = 1 * time.Minute
+	ttlEvents         = 2 * time.Minute
 	ttlCursusProjects = 15 * time.Minute
 	ttlGraphData      = 60 * time.Minute
 )
@@ -197,6 +199,169 @@ func (c *Client) GetMyUpcomingEvaluations(ctx context.Context) ([]ScaleTeam, err
 		return nil, fmt.Errorf("get upcoming evaluations: %w", err)
 	}
 	return evals, nil
+}
+
+// GetMyPastEvaluations fetches past peer evaluations via GET /v2/me/scale_teams.
+func (c *Client) GetMyPastEvaluations(ctx context.Context, limit int) ([]ScaleTeam, error) {
+	if limit <= 0 {
+		limit = 30
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	var evals []ScaleTeam
+	path := fmt.Sprintf("/v2/me/scale_teams?filter[future]=false&sort=-begin_at&page[size]=%d", limit)
+	if err := c.getJSON(ctx, path, ttlEvaluations, &evals); err != nil {
+		return nil, fmt.Errorf("get past evaluations: %w", err)
+	}
+	return evals, nil
+}
+
+// GetMySlots fetches upcoming evaluation availability slots via GET /v2/me/slots.
+func (c *Client) GetMySlots(ctx context.Context) ([]Slot, error) {
+	var slots []Slot
+	path := "/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100"
+	if err := c.getJSON(ctx, path, ttlSlots, &slots); err != nil {
+		return nil, fmt.Errorf("get my slots: %w", err)
+	}
+	return slots, nil
+}
+
+// GetProjectSlots fetches upcoming available evaluation slots for a project via GET /v2/projects/:id/slots.
+func (c *Client) GetProjectSlots(ctx context.Context, projectID int) ([]Slot, error) {
+	if projectID <= 0 {
+		return nil, errors.New("project id must be positive")
+	}
+	var slots []Slot
+	path := fmt.Sprintf("/v2/projects/%d/slots?filter[future]=true&page[size]=100", projectID)
+	if err := c.getJSON(ctx, path, ttlSlots, &slots); err != nil {
+		return nil, fmt.Errorf("get slots for project %d: %w", projectID, err)
+	}
+	return slots, nil
+}
+
+// CreateSlots creates evaluation availability slots via POST /v2/slots.
+func (c *Client) CreateSlots(ctx context.Context, userID int, beginAt, endAt time.Time) ([]Slot, error) {
+	if userID <= 0 {
+		return nil, errors.New("user id must be positive")
+	}
+	if !endAt.After(beginAt) {
+		return nil, errors.New("end time must be after begin time")
+	}
+	body := map[string]any{
+		"slot": map[string]any{
+			"user_id":  userID,
+			"begin_at": beginAt.UTC().Format(time.RFC3339),
+			"end_at":   endAt.UTC().Format(time.RFC3339),
+		},
+	}
+	var raw json.RawMessage
+	if err := c.postJSON(ctx, "/v2/slots", body, &raw); err != nil {
+		return nil, fmt.Errorf("create slots: %w", err)
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	var created []Slot
+	if len(trimmed) > 0 && trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &created); err != nil {
+			return nil, fmt.Errorf("decode created slots array: %w", err)
+		}
+	} else if len(trimmed) > 0 {
+		var single Slot
+		if err := json.Unmarshal(trimmed, &single); err != nil {
+			return nil, fmt.Errorf("decode created slot: %w", err)
+		}
+		created = []Slot{single}
+	}
+
+	c.InvalidateCache("/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100")
+	return created, nil
+}
+
+// DeleteSlot deletes an evaluation availability slot via DELETE /v2/slots/:id.
+func (c *Client) DeleteSlot(ctx context.Context, slotID int) error {
+	if slotID <= 0 {
+		return errors.New("slot id must be positive")
+	}
+	path := fmt.Sprintf("/v2/slots/%d", slotID)
+	if err := c.deleteReq(ctx, path); err != nil {
+		return fmt.Errorf("delete slot %d: %w", slotID, err)
+	}
+	c.InvalidateCache("/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100")
+	return nil
+}
+
+// GetCampusEvents fetches events for a campus via GET /v2/campus/:id/events.
+func (c *Client) GetCampusEvents(ctx context.Context, campusID int, futureOnly bool) ([]Event, error) {
+	if campusID <= 0 {
+		return nil, errors.New("campus id must be positive")
+	}
+	path := fmt.Sprintf("/v2/campus/%d/events?sort=-begin_at&page[size]=50", campusID)
+	if futureOnly {
+		path = fmt.Sprintf("/v2/campus/%d/events?filter[future]=true&sort=begin_at&page[size]=50", campusID)
+	}
+	var events []Event
+	if err := c.getJSON(ctx, path, ttlEvents, &events); err != nil {
+		return nil, fmt.Errorf("get events for campus %d: %w", campusID, err)
+	}
+	return events, nil
+}
+
+// GetUserEventsUsers fetches events a student is registered for via GET /v2/users/:id/events_users.
+func (c *Client) GetUserEventsUsers(ctx context.Context, userID int) ([]EventUser, error) {
+	if userID <= 0 {
+		return nil, errors.New("user id must be positive")
+	}
+	var list []EventUser
+	path := fmt.Sprintf("/v2/users/%d/events_users?page[size]=100", userID)
+	if err := c.getJSON(ctx, path, ttlEvents, &list); err != nil {
+		return nil, fmt.Errorf("get events_users for user %d: %w", userID, err)
+	}
+	return list, nil
+}
+
+// RegisterEvent registers a user for a campus event via POST /v2/events_users.
+func (c *Client) RegisterEvent(ctx context.Context, eventID, userID, campusID int) (*EventUser, error) {
+	if eventID <= 0 || userID <= 0 {
+		return nil, errors.New("event id and user id must be positive")
+	}
+	body := map[string]any{
+		"events_user": map[string]int{
+			"event_id": eventID,
+			"user_id":  userID,
+		},
+	}
+	var eu EventUser
+	if err := c.postJSON(ctx, "/v2/events_users", body, &eu); err != nil {
+		return nil, fmt.Errorf("register event %d: %w", eventID, err)
+	}
+	c.invalidateUserEventCaches(userID, campusID)
+	return &eu, nil
+}
+
+// UnregisterEvent cancels a user's event registration via DELETE /v2/events_users/:id.
+func (c *Client) UnregisterEvent(ctx context.Context, eventUserID, userID, campusID int) error {
+	if eventUserID <= 0 {
+		return errors.New("events_user id must be positive")
+	}
+	path := fmt.Sprintf("/v2/events_users/%d", eventUserID)
+	if err := c.deleteReq(ctx, path); err != nil {
+		return fmt.Errorf("unregister events_user %d: %w", eventUserID, err)
+	}
+	c.invalidateUserEventCaches(userID, campusID)
+	return nil
+}
+
+func (c *Client) invalidateUserEventCaches(userID, campusID int) {
+	if userID > 0 {
+		c.InvalidateCache(fmt.Sprintf("/v2/users/%d/events_users?page[size]=100", userID))
+	}
+	if campusID > 0 {
+		c.InvalidateCache(
+			fmt.Sprintf("/v2/campus/%d/events?filter[future]=true&sort=begin_at&page[size]=50", campusID),
+			fmt.Sprintf("/v2/campus/%d/events?sort=-begin_at&page[size]=50", campusID),
+		)
+	}
 }
 
 // GetProject fetches full details for a project by numeric ID or slug.

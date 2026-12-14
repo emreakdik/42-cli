@@ -454,3 +454,161 @@ func TestClientSearchUsers(t *testing.T) {
 		t.Errorf("unexpected campus search result: %+v", campus)
 	}
 }
+
+func TestClientPhase3EvaluationsSlotsEvents(t *testing.T) {
+	var slotFetchCount atomic.Int32
+	var eventUserFetchCount atomic.Int32
+	var createCallCount atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/me/scale_teams":
+			if r.URL.Query().Get("filter[future]") == "false" {
+				mark := 100
+				_ = json.NewEncoder(w).Encode([]ScaleTeam{{
+					ID:        9001,
+					FinalMark: &mark,
+					Flag:      &ScaleFlag{ID: 1, Name: "Ok", Positive: true},
+				}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]ScaleTeam{{ID: 9002}})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/me/slots":
+			slotFetchCount.Add(1)
+			_, _ = w.Write([]byte(`[
+				{"id": 10, "begin_at": "2026-12-15T14:00:00Z", "end_at": "2026-12-15T14:15:00Z", "scale_team": null, "user": {"login": "yuakdik"}},
+				{"id": 11, "begin_at": "2026-12-15T14:15:00Z", "end_at": "2026-12-15T14:30:00Z", "scale_team": "invisible", "user": "invisible"},
+				{"id": 12, "begin_at": "2026-12-15T14:30:00Z", "end_at": "2026-12-15T14:45:00Z", "scale_team": {"id": 888}, "user": {"login": "yuakdik"}}
+			]`))
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/1314/slots":
+			_, _ = w.Write([]byte(`[{"id": 20, "begin_at": "2026-12-15T15:00:00Z", "end_at": "2026-12-15T15:15:00Z", "scale_team": null}]`))
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/slots":
+			call := createCallCount.Add(1)
+			if call == 1 {
+				_ = json.NewEncoder(w).Encode([]Slot{
+					{ID: 31},
+					{ID: 32},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(Slot{ID: 33})
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/slots/10":
+			w.WriteHeader(http.StatusNoContent)
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/campus/50/events":
+			maxP := 20
+			_ = json.NewEncoder(w).Encode([]Event{
+				{ID: 700, Name: "Hackathon", MaxPeople: &maxP, NbrSubscribers: 20},
+				{ID: 701, Name: "Workshop", MaxPeople: &maxP, NbrSubscribers: 5},
+			})
+
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/42/events_users":
+			eventUserFetchCount.Add(1)
+			_ = json.NewEncoder(w).Encode([]EventUser{{ID: 800, EventID: 701, UserID: 42}})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/events_users":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(EventUser{ID: 801, EventID: 701, UserID: 42})
+
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/events_users/801":
+			w.WriteHeader(http.StatusNoContent)
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(cache.NewFileCache(t.TempDir())),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+	ctx := context.Background()
+
+	past, err := cl.GetMyPastEvaluations(ctx, 200)
+	if err != nil || len(past) != 1 || past[0].Flag == nil || past[0].Flag.Name != "Ok" {
+		t.Fatalf("unexpected GetMyPastEvaluations: past=%+v err=%v", past, err)
+	}
+
+	slots, err := cl.GetMySlots(ctx)
+	if err != nil || len(slots) != 3 {
+		t.Fatalf("unexpected GetMySlots: slots=%+v err=%v", slots, err)
+	}
+	if slots[0].IsBooked() || slots[0].UserLogin() != "yuakdik" {
+		t.Errorf("unexpected free slot helper values: %+v", slots[0])
+	}
+	if !slots[1].IsBooked() || !slots[1].IsInvisibleBooking() || slots[1].UserLogin() != "invisible" {
+		t.Errorf("unexpected invisible slot helper values: %+v", slots[1])
+	}
+	if !slots[2].IsBooked() || slots[2].ScaleTeamID() != 888 {
+		t.Errorf("unexpected booked object slot helper values: %+v", slots[2])
+	}
+
+	// Second call hits cache.
+	if _, err := cl.GetMySlots(ctx); err != nil || slotFetchCount.Load() != 1 {
+		t.Fatalf("expected GetMySlots cache hit (count=1), got count=%d err=%v", slotFetchCount.Load(), err)
+	}
+
+	projSlots, err := cl.GetProjectSlots(ctx, 1314)
+	if err != nil || len(projSlots) != 1 {
+		t.Fatalf("unexpected GetProjectSlots: %+v err=%v", projSlots, err)
+	}
+
+	begin := time.Now().Add(2 * time.Hour).Truncate(time.Hour)
+	createdArr, err := cl.CreateSlots(ctx, 42, begin, begin.Add(30*time.Minute))
+	if err != nil || len(createdArr) != 2 {
+		t.Fatalf("unexpected CreateSlots array response: %+v err=%v", createdArr, err)
+	}
+	// CreateSlots invalidated /v2/me/slots cache.
+	if _, err := cl.GetMySlots(ctx); err != nil || slotFetchCount.Load() != 2 {
+		t.Fatalf("expected slot cache invalidation after CreateSlots, got count=%d err=%v", slotFetchCount.Load(), err)
+	}
+
+	createdSingle, err := cl.CreateSlots(ctx, 42, begin, begin.Add(15*time.Minute))
+	if err != nil || len(createdSingle) != 1 || createdSingle[0].ID != 33 {
+		t.Fatalf("unexpected CreateSlots single-object response: %+v err=%v", createdSingle, err)
+	}
+
+	if err := cl.DeleteSlot(ctx, 10); err != nil {
+		t.Fatalf("DeleteSlot failed: %v", err)
+	}
+	if _, err := cl.GetMySlots(ctx); err != nil || slotFetchCount.Load() != 3 {
+		t.Fatalf("expected slot cache invalidation after DeleteSlot, got count=%d err=%v", slotFetchCount.Load(), err)
+	}
+
+	events, err := cl.GetCampusEvents(ctx, 50, true)
+	if err != nil || len(events) != 2 {
+		t.Fatalf("unexpected GetCampusEvents: %+v err=%v", events, err)
+	}
+	if !events[0].IsFull() || events[1].IsFull() {
+		t.Errorf("unexpected Event.IsFull results: %v %v", events[0].IsFull(), events[1].IsFull())
+	}
+
+	eus, err := cl.GetUserEventsUsers(ctx, 42)
+	if err != nil || len(eus) != 1 {
+		t.Fatalf("unexpected GetUserEventsUsers: %+v err=%v", eus, err)
+	}
+
+	eu, err := cl.RegisterEvent(ctx, 701, 42, 50)
+	if err != nil || eu.ID != 801 {
+		t.Fatalf("unexpected RegisterEvent: %+v err=%v", eu, err)
+	}
+	// RegisterEvent invalidated events_users cache.
+	if _, err := cl.GetUserEventsUsers(ctx, 42); err != nil || eventUserFetchCount.Load() != 2 {
+		t.Fatalf("expected events_users cache invalidation after RegisterEvent, got count=%d err=%v", eventUserFetchCount.Load(), err)
+	}
+
+	if err := cl.UnregisterEvent(ctx, 801, 42, 50); err != nil {
+		t.Fatalf("UnregisterEvent failed: %v", err)
+	}
+	if _, err := cl.GetUserEventsUsers(ctx, 42); err != nil || eventUserFetchCount.Load() != 3 {
+		t.Fatalf("expected events_users cache invalidation after UnregisterEvent, got count=%d err=%v", eventUserFetchCount.Load(), err)
+	}
+}

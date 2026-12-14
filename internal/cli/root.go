@@ -65,6 +65,9 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		newUserCmd(opts),
 		newSearchCmd(opts),
 		newProjectCmd(opts),
+		newEvalCmd(opts),
+		newSlotCmd(opts),
+		newEventCmd(opts),
 		newNormCmd(opts),
 		newCacheCmd(),
 	)
