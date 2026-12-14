@@ -3,9 +3,11 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"net/http"
 	"os"
 	"sort"
 	"strconv"
@@ -55,6 +57,14 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 
 	client, err := buildAPIClient(opts)
 	if err != nil {
+		var apiErr *api.APIError
+		if login != "" && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return &UserError{
+				Message: fmt.Sprintf("Student %q was not found on 42 Intra.", login),
+				Hint:    fmt.Sprintf("Try searching by login prefix with 'intra search %s'.", login),
+				Cause:   err,
+			}
+		}
 		return err
 	}
 
@@ -65,6 +75,14 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 		user, err = client.GetUser(ctx, login)
 	}
 	if err != nil {
+		var apiErr *api.APIError
+		if login != "" && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			return &UserError{
+				Message: fmt.Sprintf("Student %q was not found on 42 Intra.", login),
+				Hint:    fmt.Sprintf("Try searching by login prefix with 'intra search %s'.", login),
+				Cause:   err,
+			}
+		}
 		return err
 	}
 

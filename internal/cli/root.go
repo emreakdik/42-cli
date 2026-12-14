@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"sync"
 	"time"
 
@@ -22,15 +23,28 @@ const tokenRefreshSkew = 2 * time.Minute
 type rootOptions struct {
 	noCache bool
 	jsonOut bool
+	debug   bool
 }
 
 // Execute builds and runs the root intra command.
 func Execute() error {
-	return newRootCmd().Execute()
+	return newRootCmd(&rootOptions{}).Execute()
 }
 
-func newRootCmd() *cobra.Command {
+// Run builds and executes the root intra command, writing formatted errors to errOut.
+func Run(errOut io.Writer) int {
 	opts := &rootOptions{}
+	if err := newRootCmd(opts).Execute(); err != nil {
+		fmt.Fprintln(errOut, FormatError(err, opts.debug))
+		return 1
+	}
+	return 0
+}
+
+func newRootCmd(opts *rootOptions) *cobra.Command {
+	if opts == nil {
+		opts = &rootOptions{}
+	}
 
 	cmd := &cobra.Command{
 		Use:           "intra",
@@ -43,6 +57,7 @@ func newRootCmd() *cobra.Command {
 
 	cmd.PersistentFlags().BoolVar(&opts.noCache, "no-cache", false, "Bypass local response cache")
 	cmd.PersistentFlags().BoolVar(&opts.jsonOut, "json", false, "Output raw JSON where supported")
+	cmd.PersistentFlags().BoolVar(&opts.debug, "debug", false, "Show technical details when an error occurs")
 
 	cmd.AddCommand(
 		newAuthCmd(),
@@ -71,9 +86,17 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 	tok, err := p.store.LoadToken()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return "", errors.New("not authenticated; run 'intra auth login'")
+			return "", &UserError{
+				Message: "You are not logged in to 42 Intra.",
+				Hint:    "Run 'intra auth login' to connect your 42 account.",
+				Cause:   err,
+			}
 		}
-		return "", fmt.Errorf("load token: %w", err)
+		return "", &UserError{
+			Message: "Could not read your saved 42 Intra session.",
+			Hint:    "Run 'intra auth login' to re-authenticate.",
+			Cause:   err,
+		}
 	}
 
 	if !tok.IsExpired(tokenRefreshSkew) {
@@ -81,12 +104,19 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 	}
 
 	if tok.RefreshToken == "" {
-		return "", errors.New("access token expired and no refresh token is available; run 'intra auth login'")
+		return "", &UserError{
+			Message: "Your 42 Intra session has expired.",
+			Hint:    "Run 'intra auth login' to sign in again.",
+		}
 	}
 
 	refreshed, err := p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
 	if err != nil {
-		return "", fmt.Errorf("refresh expired token (run 'intra auth login' to re-authenticate): %w", err)
+		return "", &UserError{
+			Message: "Could not refresh your expired 42 Intra session.",
+			Hint:    "Run 'intra auth login' to sign in again.",
+			Cause:   err,
+		}
 	}
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = tok.RefreshToken
@@ -103,15 +133,26 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 
 	tok, err := p.store.LoadToken()
 	if err != nil {
-		return "", fmt.Errorf("load token for refresh: %w", err)
+		return "", &UserError{
+			Message: "Could not load your saved 42 Intra session.",
+			Hint:    "Run 'intra auth login' to sign in again.",
+			Cause:   err,
+		}
 	}
 	if tok.RefreshToken == "" {
-		return "", errors.New("no refresh token available; run 'intra auth login'")
+		return "", &UserError{
+			Message: "Your 42 Intra session has expired and cannot be refreshed automatically.",
+			Hint:    "Run 'intra auth login' to sign in again.",
+		}
 	}
 
 	refreshed, err := p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
 	if err != nil {
-		return "", fmt.Errorf("refresh token: %w", err)
+		return "", &UserError{
+			Message: "Could not refresh your 42 Intra session.",
+			Hint:    "Run 'intra auth login' to sign in again.",
+			Cause:   err,
+		}
 	}
 	if refreshed.RefreshToken == "" {
 		refreshed.RefreshToken = tok.RefreshToken
@@ -130,7 +171,11 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return nil, errors.New("no configuration found; run 'intra auth login'")
+			return nil, &UserError{
+				Message: "42 CLI is not configured yet.",
+				Hint:    "Run 'intra auth login' to set up your 42 API application and sign in.",
+				Cause:   err,
+			}
 		}
 		return nil, err
 	}

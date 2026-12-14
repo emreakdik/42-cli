@@ -111,7 +111,10 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 
 	cfg.Normalize()
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return errors.New("both client_id and client_secret are required")
+		return &UserError{
+			Message: "Both 42 API Client UID and Client Secret are required.",
+			Hint:    "Create an application at https://profile.intra.42.fr/oauth/applications and re-run 'intra auth login'.",
+		}
 	}
 
 	if err := store.SaveConfig(cfg); err != nil {
@@ -124,6 +127,13 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	authClient := auth.NewClient(nil)
 	tok, err := authClient.Login(loginCtx, cfg, auth.OpenBrowser, out)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return &UserError{
+				Message: "Browser authorization timed out before completing login.",
+				Hint:    "Re-run 'intra auth login' and click Authorize on 42 Intra within 3 minutes.",
+				Cause:   err,
+			}
+		}
 		return err
 	}
 	if err := store.SaveToken(tok); err != nil {

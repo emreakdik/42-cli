@@ -60,7 +60,10 @@ func runNorm(
 ) error {
 	lang = strings.TrimSpace(lang)
 	if !validLangCodeRe.MatchString(lang) {
-		return fmt.Errorf("invalid language code %q (expected e.g. 'en' or 'fr')", lang)
+		return &UserError{
+			Message: fmt.Sprintf("Unsupported language code %q.", lang),
+			Hint:    "Use a 2-letter language code such as '--lang en' or '--lang fr'.",
+		}
 	}
 
 	pdfURL := fmt.Sprintf(urlTemplate, lang)
@@ -97,6 +100,13 @@ func runNorm(
 	fmt.Fprintf(out, "Downloading 42 Norm PDF (%s)...\n", lang)
 	httpClient := &http.Client{Timeout: 30 * time.Second}
 	if err := downloadPDF(ctx, httpClient, pdfURL, destPath, fileMode); err != nil {
+		if strings.Contains(err.Error(), "HTTP 404") {
+			return &UserError{
+				Message: fmt.Sprintf("42 Norm PDF is not available for language %q.", lang),
+				Hint:    "Try '--lang en' or '--lang fr'.",
+				Cause:   err,
+			}
+		}
 		return err
 	}
 	fmt.Fprintf(out, "Saved to %s\n", destPath)

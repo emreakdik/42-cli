@@ -469,7 +469,10 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 		return err
 	}
 	if res.ProjectUser == nil {
-		return fmt.Errorf("you are not registered for %q (run 'intra project register %s' first)", res.Name, res.Slug)
+		return &UserError{
+			Message: fmt.Sprintf("You are not registered for %q.", res.Name),
+			Hint:    fmt.Sprintf("Run 'intra project register %s' first.", res.Slug),
+		}
 	}
 
 	teams, err := client.GetUserProjectTeams(ctx, me.ID, res.ID)
@@ -478,7 +481,11 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 	}
 	best := selectBestTeam(teams, res.ProjectUser)
 	if best == nil || strings.TrimSpace(best.RepoURL) == "" {
-		return fmt.Errorf("no Vogsphere repo_url found for %s (team status: %s)", res.Name, res.ProjectUser.Status)
+		return &UserError{
+			Message: fmt.Sprintf("No Vogsphere repository URL is available for %s yet.", res.Name),
+			Detail:  fmt.Sprintf("Current status: %s", humanStatus(res.ProjectUser.Status)),
+			Hint:    fmt.Sprintf("Create or finalize your team on 42 Intra first ('intra project open %s').", res.Slug),
+		}
 	}
 	if err := validateRepoURL(best.RepoURL); err != nil {
 		return err
@@ -500,7 +507,11 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 	cmd.Stdout = out
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("git clone failed: %w", err)
+		return &UserError{
+			Message: fmt.Sprintf("Failed to clone %s from Vogsphere.", res.Name),
+			Hint:    "Check that git is installed and your 42 Intra SSH key is configured.",
+			Cause:   err,
+		}
 	}
 	return nil
 }
@@ -563,7 +574,10 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 
 	case "unregister":
 		if res.ProjectUser == nil {
-			return fmt.Errorf("you are not currently registered for %q", res.Name)
+			return &UserError{
+				Message: fmt.Sprintf("You are not registered for %q.", res.Name),
+				Hint:    "Run 'intra project list' to see your enrolled projects.",
+			}
 		}
 		if !skipPrompt {
 			fmt.Fprintf(out, "Unregister from %s? [y/N]: ", res.Name)
@@ -594,16 +608,65 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 
 func handleMutationError(action, name, intraURL string, openWeb bool, out io.Writer, err error) error {
 	var apiErr *api.APIError
-	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
-		fmt.Fprintf(out, "42 Intra restricted API %s for %s (HTTP 403).\nOpen on Intra: %s\n", action, name, intraURL)
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+
+	switch apiErr.StatusCode {
+	case http.StatusForbidden:
 		if openWeb {
+			fmt.Fprintf(out, "Opening %s on 42 Intra: %s\n", name, intraURL)
 			if bErr := auth.OpenBrowser(intraURL); bErr != nil {
-				return fmt.Errorf("open browser: %w", bErr)
+				return &UserError{
+					Message: fmt.Sprintf("Could not open %s in your browser.", name),
+					Detail:  fmt.Sprintf("Intra page: %s", intraURL),
+					Hint:    "Open the link manually in your browser.",
+					Cause:   bErr,
+				}
 			}
 			return nil
 		}
-		return fmt.Errorf("use 'intra project open %s' or re-run with --open", name)
+		return &UserError{
+			Message: fmt.Sprintf("42 Intra does not allow API %s for %s.", action, name),
+			Detail:  fmt.Sprintf("Intra page: %s", intraURL),
+			Hint:    fmt.Sprintf("Re-run with '--open' or run 'intra project open %s' to complete it on Intra.", name),
+			Cause:   err,
+		}
+
+	case http.StatusUnprocessableEntity:
+		detail := cleanAPIMessage(apiErr.Message)
+		switch action {
+		case "register":
+			return &UserError{
+				Message: fmt.Sprintf("Could not register for %s.", name),
+				Detail:  detail,
+				Hint:    "You may already be registered, missing prerequisites, or outside your current Holy Graph ring.",
+				Cause:   err,
+			}
+		case "unregister":
+			return &UserError{
+				Message: fmt.Sprintf("Could not unregister from %s.", name),
+				Detail:  detail,
+				Hint:    "Projects that already started evaluation or have finalized teams may need to be managed on Intra.",
+				Cause:   err,
+			}
+		case "retry":
+			return &UserError{
+				Message: fmt.Sprintf("Could not trigger retry for %s.", name),
+				Detail:  detail,
+				Hint:    "Ensure the project is finished and eligible for retry, or check its Intra page.",
+				Cause:   err,
+			}
+		}
+
+	case http.StatusNotFound:
+		return &UserError{
+			Message: fmt.Sprintf("Project %q was not found on 42 Intra.", name),
+			Hint:    "Run 'intra project next' to see available projects for your campus.",
+			Cause:   err,
+		}
 	}
+
 	return err
 }
 
@@ -714,7 +777,10 @@ type resolvedProject struct {
 func resolveProject(ctx context.Context, client *api.Client, me *api.User, query string) (*resolvedProject, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
-		return nil, errors.New("project name, slug, or id is required")
+		return nil, &UserError{
+			Message: "A project name, slug, or ID is required.",
+			Hint:    "Pass a project slug (for example 'libft') or run interactively without arguments.",
+		}
 	}
 
 	enrolled := me.ProjectsUsers
@@ -736,7 +802,14 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 		}
 		proj, err := client.GetProject(ctx, q)
 		if err != nil {
-			return nil, err
+			if isTransientOrAuthError(err) {
+				return nil, err
+			}
+			return nil, &UserError{
+				Message: fmt.Sprintf("Could not find project %q.", q),
+				Hint:    "Run 'intra project list' for your enrolled projects or 'intra project next' to see projects in your campus.",
+				Cause:   err,
+			}
 		}
 		return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
 	}
@@ -778,7 +851,29 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 		}
 		lastErr = err
 	}
-	return nil, fmt.Errorf("could not resolve project %q: %w", q, lastErr)
+	if lastErr != nil && isTransientOrAuthError(lastErr) {
+		return nil, lastErr
+	}
+	return nil, &UserError{
+		Message: fmt.Sprintf("Could not find project %q.", q),
+		Hint:    "Run 'intra project list' for your enrolled projects or 'intra project next' to see projects in your campus.",
+		Cause:   lastErr,
+	}
+}
+
+func isTransientOrAuthError(err error) bool {
+	if isTimeoutError(err) || errors.Is(err, context.Canceled) || isNetworkError(err) {
+		return true
+	}
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.StatusCode == http.StatusUnauthorized ||
+			apiErr.StatusCode == http.StatusTooManyRequests ||
+			apiErr.StatusCode >= http.StatusInternalServerError {
+			return true
+		}
+	}
+	return false
 }
 
 func matchProjectUser(list []api.ProjectUser, query string, primaryCursus int) *api.ProjectUser {
@@ -923,7 +1018,10 @@ func filterProjectUsers(list []api.ProjectUser, primaryID int, allCursus bool, s
 
 func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User, mode, title string) (string, error) {
 	if !isInteractiveTTY() {
-		return "", errors.New("project argument is required in non-interactive mode")
+		return "", &UserError{
+			Message: "A project argument is required when not running interactively.",
+			Hint:    "Pass a project slug or name, for example 'intra project info libft'.",
+		}
 	}
 
 	var items []PickerItem
@@ -973,7 +1071,33 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 	}
 
 	if len(items) == 0 {
-		return "", fmt.Errorf("no %s projects available to select", mode)
+		switch mode {
+		case "next":
+			return "", &UserError{
+				Message: "No registerable projects found in your current Holy Graph ring.",
+				Hint:    "Run 'intra project register --all' to pick from other campus projects, or 'intra project next' to browse.",
+			}
+		case "next_all":
+			return "", &UserError{
+				Message: "No registerable projects found for your campus.",
+				Hint:    "Run 'intra project list' to view your enrolled projects.",
+			}
+		case "active":
+			return "", &UserError{
+				Message: "You have no active projects right now.",
+				Hint:    "Run 'intra project register' to start a new project.",
+			}
+		case "finished":
+			return "", &UserError{
+				Message: "You have no finished projects available to retry.",
+				Hint:    "Run 'intra project list' to check your project statuses.",
+			}
+		default:
+			return "", &UserError{
+				Message: "You do not have any enrolled projects yet.",
+				Hint:    "Run 'intra project register' or 'intra project next' to get started.",
+			}
+		}
 	}
 	chosen, err := runPicker(title, items)
 	if err != nil {

@@ -575,12 +575,15 @@ func parseAPIError(status int, wwwAuth string, body []byte) *APIError {
 	}
 
 	var payload struct {
-		Error   string `json:"error"`
-		Message string `json:"message"`
+		Error            string `json:"error"`
+		ErrorDescription string `json:"error_description"`
+		Message          string `json:"message"`
 	}
 	if err := json.Unmarshal(body, &payload); err == nil {
 		if payload.Message != "" {
 			apiErr.Message = payload.Message
+		} else if payload.ErrorDescription != "" {
+			apiErr.Message = payload.ErrorDescription
 		} else if payload.Error != "" {
 			apiErr.Message = payload.Error
 		}
