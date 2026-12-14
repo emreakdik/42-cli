@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -256,5 +257,111 @@ func TestClientGetMyUpcomingEvaluations(t *testing.T) {
 	}
 	if cl := evals[1].CorrectedLogins(); len(cl) != 1 || cl[0] != "invisible" {
 		t.Errorf("expected invisible correcteds, got %v", cl)
+	}
+}
+
+func TestClientProjectEndpointsAndMutations(t *testing.T) {
+	var registerAttempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/1316":
+			_ = json.NewEncoder(w).Encode(Project{
+				ID:         1316,
+				Name:       "ft_printf",
+				Slug:       "42cursus-ft_printf",
+				Difficulty: 882,
+				ProjectSessions: []ProjectSession{
+					{ID: 9423, Solo: true, EstimateTime: "55 hours", Description: "Recode printf."},
+				},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/42/projects/1316/teams":
+			_ = json.NewEncoder(w).Encode([]Team{
+				{ID: 77, Name: "eakdik's group", RepoURL: "git@vogsphere.42.fr:vogsphere/repo77", Status: "in_progress"},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/42/projects_users/registration":
+			_ = json.NewEncoder(w).Encode([]Project{{ID: 1314, Name: "Libft", Slug: "42cursus-libft"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/1316/attachments":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"Access Denied","message":"You are not authorized to access this page."}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/projects/1316/register":
+			n := registerAttempts.Add(1)
+			bodyBytes, _ := io.ReadAll(r.Body)
+			if !json.Valid(bodyBytes) || len(bodyBytes) == 0 {
+				http.Error(w, "missing JSON body on attempt", http.StatusBadRequest)
+				return
+			}
+			if n == 1 {
+				http.Error(w, `{"error":"invalid_token"}`, http.StatusUnauthorized)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(ProjectUser{ID: 555, Status: "in_progress", Project: ProjectRef{ID: 1316, Name: "ft_printf"}})
+		case r.Method == http.MethodDelete && r.URL.Path == "/v2/projects_users/555":
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPatch && r.URL.Path == "/v2/projects/1316/retry":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	fc := cache.NewFileCache(filepath.Join(t.TempDir(), "cache"))
+	tp := &fakeTokenProvider{token: "tok-old", refreshToken: "tok-fresh"}
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(fc),
+		WithTokenProvider(tp),
+	)
+
+	ctx := context.Background()
+
+	proj, err := cl.GetProject(ctx, "1316")
+	if err != nil {
+		t.Fatalf("GetProject failed: %v", err)
+	}
+	if proj.Slug != "42cursus-ft_printf" || len(proj.ProjectSessions) != 1 {
+		t.Errorf("unexpected project: %+v", proj)
+	}
+
+	teams, err := cl.GetUserProjectTeams(ctx, 42, 1316)
+	if err != nil {
+		t.Fatalf("GetUserProjectTeams failed: %v", err)
+	}
+	if len(teams) != 1 || teams[0].RepoURL == "" {
+		t.Errorf("unexpected teams: %+v", teams)
+	}
+
+	regs, err := cl.GetRegisterableProjects(ctx, 42)
+	if err != nil {
+		t.Fatalf("GetRegisterableProjects failed: %v", err)
+	}
+	if len(regs) != 1 || regs[0].Slug != "42cursus-libft" {
+		t.Errorf("unexpected registerable projects: %+v", regs)
+	}
+
+	// Verify 403 on attachments returns typed *APIError.
+	_, err = cl.GetProjectAttachments(ctx, 1316)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 *APIError, got %v", err)
+	}
+
+	// RegisterProject triggers 401 -> ForceRefresh -> retry with intact JSON body.
+	pu, err := cl.RegisterProject(ctx, 1316, 42)
+	if err != nil {
+		t.Fatalf("RegisterProject failed: %v", err)
+	}
+	if pu.ID != 555 || registerAttempts.Load() != 2 {
+		t.Errorf("unexpected register result pu=%+v attempts=%d", pu, registerAttempts.Load())
+	}
+
+	if err := cl.RetryProject(ctx, 1316, 42); err != nil {
+		t.Fatalf("RetryProject failed: %v", err)
+	}
+	if err := cl.UnregisterProject(ctx, 555, 42); err != nil {
+		t.Fatalf("UnregisterProject failed: %v", err)
 	}
 }

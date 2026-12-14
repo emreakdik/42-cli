@@ -216,6 +216,96 @@ func (s ScaleTeam) DisplayTitle() string {
 	return fmt.Sprintf("Evaluation #%d", s.ID)
 }
 
+// Project describes a 42 project returned by /v2/projects/:id or list endpoints.
+type Project struct {
+	ID              int              `json:"id"`
+	Name            string           `json:"name"`
+	Slug            string           `json:"slug"`
+	Difficulty      int              `json:"difficulty"`
+	Exam            bool             `json:"exam"`
+	Parent          *ProjectRef      `json:"parent"`
+	Children        []ProjectRef     `json:"children"`
+	Attachments     []Attachment     `json:"attachments"`
+	ProjectSessions []ProjectSession `json:"project_sessions"`
+	Cursus          []Cursus         `json:"cursus"`
+	Campus          []Campus         `json:"campus"`
+}
+
+// ProjectSession describes campus/cursus-specific configuration for a project.
+type ProjectSession struct {
+	ID              int            `json:"id"`
+	Solo            bool           `json:"solo"`
+	Difficulty      int            `json:"difficulty"`
+	EstimateTime    string         `json:"estimate_time"`
+	DurationDays    *int           `json:"duration_days"`
+	MaxPeople       *int           `json:"max_people"`
+	IsSubscriptable bool           `json:"is_subscriptable"`
+	Description     string         `json:"description"`
+	Objectives      []string       `json:"objectives"`
+	CampusID        *int           `json:"campus_id"`
+	CursusID        *int           `json:"cursus_id"`
+	TeamBehaviour   string         `json:"team_behaviour"`
+	Scales          []ScaleSummary `json:"scales"`
+}
+
+// Attachment describes a linked PDF, video, or resource attached to a project.
+type Attachment struct {
+	ID        int                   `json:"id"`
+	Name      string                `json:"name"`
+	Slug      string                `json:"slug"`
+	Type      string                `json:"type"`
+	URL       string                `json:"url"`
+	ThumbURL  string                `json:"thumb_url"`
+	PageCount int                   `json:"page_count"`
+	Language  *AttachmentLanguage   `json:"language"`
+	PDF       *AttachmentPDFWrapper `json:"pdf"`
+}
+
+// DownloadURL returns the direct PDF/file URL if present.
+func (a Attachment) DownloadURL() string {
+	if strings.TrimSpace(a.URL) != "" {
+		return strings.TrimSpace(a.URL)
+	}
+	if a.PDF != nil && strings.TrimSpace(a.PDF.PDF.URL) != "" {
+		return strings.TrimSpace(a.PDF.PDF.URL)
+	}
+	return ""
+}
+
+// AttachmentPDFWrapper holds nested CarrierWave-style PDF URL fields.
+type AttachmentPDFWrapper struct {
+	PDF struct {
+		URL string `json:"url"`
+	} `json:"pdf"`
+}
+
+// AttachmentLanguage describes the language of an attachment.
+type AttachmentLanguage struct {
+	ID         int    `json:"id"`
+	Name       string `json:"name"`
+	Identifier string `json:"identifier"`
+}
+
+// Team represents a student or group team on a project, including its Vogsphere repo URL.
+type Team struct {
+	ID                int        `json:"id"`
+	Name              string     `json:"name"`
+	URL               string     `json:"url"`
+	FinalMark         *int       `json:"final_mark"`
+	ProjectID         int        `json:"project_id"`
+	Status            string     `json:"status"`
+	Users             []TeamUser `json:"users"`
+	Locked            bool       `json:"locked?"`
+	Validated         *bool      `json:"validated?"`
+	Closed            bool       `json:"closed?"`
+	RepoURL           string     `json:"repo_url"`
+	RepoUUID          string     `json:"repo_uuid"`
+	ProjectGitlabPath string     `json:"project_gitlab_path"`
+	ProjectSessionID  int        `json:"project_session_id"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+
 // APIError represents a non-2xx HTTP response returned by the 42 API.
 type APIError struct {
 	StatusCode      int

@@ -1,0 +1,1131 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/spf13/cobra"
+
+	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/config"
+)
+
+const intraProjectsWebBase = "https://projects.intra.42.fr/projects/"
+
+func newProjectCmd(opts *rootOptions) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "project",
+		Aliases: []string{"proj", "p"},
+		Short:   "Manage 42 Intra projects, repositories, and subjects",
+	}
+
+	cmd.AddCommand(
+		newProjectListCmd(opts),
+		newProjectAvailableCmd(opts),
+		newProjectInfoCmd(opts),
+		newProjectCloneCmd(opts),
+		newProjectRegisterCmd(opts),
+		newProjectUnregisterCmd(opts),
+		newProjectRetryCmd(opts),
+		newProjectSubjectCmd(opts),
+		newProjectOpenCmd(opts),
+	)
+	return cmd
+}
+
+func newProjectListCmd(opts *rootOptions) *cobra.Command {
+	var statusFilter string
+	var allCursus bool
+
+	cmd := &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List your enrolled projects and statuses",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runProjectList(cmd.Context(), opts, statusFilter, allCursus, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&statusFilter, "status", "all", "Filter by status (all, active, finished, in_progress, waiting_for_correction)")
+	cmd.Flags().BoolVar(&allCursus, "all", false, "Include projects from all cursuses (e.g., Piscine)")
+	return cmd
+}
+
+func newProjectAvailableCmd(opts *rootOptions) *cobra.Command {
+	var browse bool
+
+	cmd := &cobra.Command{
+		Use:     "available",
+		Aliases: []string{"avail"},
+		Short:   "List projects available to register or start next",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runProjectAvailable(cmd.Context(), opts, browse, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVar(&browse, "browse", false, "Browse all unstarted non-exam projects in your primary cursus")
+	return cmd
+}
+
+func newProjectInfoCmd(opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "info <project>",
+		Short: "Show project description, XP, objectives, and team repo",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectInfo(cmd.Context(), opts, args[0], cmd.OutOrStdout())
+		},
+	}
+}
+
+func newProjectCloneCmd(opts *rootOptions) *cobra.Command {
+	var printURL bool
+
+	cmd := &cobra.Command{
+		Use:   "clone <project> [dir]",
+		Short: "Clone your Vogsphere repository for a project",
+		Args:  cobra.RangeArgs(1, 2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			targetDir := ""
+			if len(args) == 2 {
+				targetDir = args[1]
+			}
+			return runProjectClone(cmd.Context(), opts, args[0], targetDir, printURL, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVarP(&printURL, "print-url", "p", false, "Print the Vogsphere repository URL without cloning")
+	return cmd
+}
+
+func newProjectRegisterCmd(opts *rootOptions) *cobra.Command {
+	var openWeb bool
+	cmd := &cobra.Command{
+		Use:   "register <project>",
+		Short: "Register for a 42 project",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectMutation(cmd.Context(), opts, args[0], "register", false, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API registration is restricted")
+	return cmd
+}
+
+func newProjectUnregisterCmd(opts *rootOptions) *cobra.Command {
+	var yes bool
+	var openWeb bool
+	cmd := &cobra.Command{
+		Use:   "unregister <project>",
+		Short: "Unregister from an enrolled 42 project",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectMutation(cmd.Context(), opts, args[0], "unregister", yes, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API unregistration is restricted")
+	return cmd
+}
+
+func newProjectRetryCmd(opts *rootOptions) *cobra.Command {
+	var openWeb bool
+	cmd := &cobra.Command{
+		Use:   "retry <project>",
+		Short: "Retry a finished or failed 42 project",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectMutation(cmd.Context(), opts, args[0], "retry", true, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API retry is restricted")
+	return cmd
+}
+
+func newProjectSubjectCmd(opts *rootOptions) *cobra.Command {
+	var lang string
+	var outputPath string
+	var noOpen bool
+	var urlOnly bool
+
+	cmd := &cobra.Command{
+		Use:   "subject <project>",
+		Short: "Download or open a project subject PDF",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runProjectSubject(cmd.Context(), opts, args[0], lang, outputPath, noOpen, urlOnly, cmd.OutOrStdout())
+		},
+	}
+	cmd.Flags().StringVar(&lang, "lang", "en", "Preferred subject language code (e.g., en, fr)")
+	cmd.Flags().StringVarP(&outputPath, "output", "o", "", "Save subject PDF to a custom file path")
+	cmd.Flags().BoolVar(&noOpen, "no-open", false, "Download/resolve without opening viewer or browser")
+	cmd.Flags().BoolVar(&urlOnly, "url", false, "Print the subject or Intra project URL and exit")
+	return cmd
+}
+
+func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:   "open <project>",
+		Short: "Open the project page on 42 Intra in your browser",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+			defer cancel()
+			client, err := buildAPIClient(opts)
+			if err != nil {
+				return err
+			}
+			me, err := client.GetMe(ctx)
+			if err != nil {
+				return err
+			}
+			res, err := resolveProject(ctx, client, me, args[0])
+			if err != nil {
+				return err
+			}
+			target := projectIntraURL(res.Slug, res.ID)
+			fmt.Fprintln(cmd.OutOrStdout(), target)
+			return auth.OpenBrowser(target)
+		},
+	}
+}
+
+func runProjectList(parentCtx context.Context, opts *rootOptions, statusFilter string, allCursus bool, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	defer cancel()
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	projects, err := client.GetUserProjectsUsers(ctx, me.ID)
+	if err != nil {
+		projects = me.ProjectsUsers
+	}
+
+	primaryID := primaryCursusID(me)
+	filtered := filterProjectUsers(projects, primaryID, allCursus, statusFilter)
+
+	if opts != nil && opts.jsonOut {
+		return writeJSON(out, filtered)
+	}
+
+	width := detectTerminalWidth(out)
+	fmt.Fprintln(out, renderProjectList(filtered, statusFilter, allCursus, width))
+	return nil
+}
+
+func runProjectAvailable(parentCtx context.Context, opts *rootOptions, browse bool, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	defer cancel()
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	var projects []api.Project
+	sourceLabel := "REGISTERABLE PROJECTS"
+	if !browse {
+		reg, regErr := client.GetRegisterableProjects(ctx, me.ID)
+		if regErr == nil && len(reg) > 0 {
+			projects = reg
+		}
+	}
+
+	if len(projects) == 0 {
+		cursusID := primaryCursusID(me)
+		if cursusID > 0 {
+			all, cErr := client.GetCursusProjects(ctx, cursusID)
+			if cErr != nil {
+				return cErr
+			}
+			projects = filterUnstartedCursusProjects(all, me.ProjectsUsers)
+			if browse {
+				sourceLabel = "CURSUS PROJECTS (UNSTARTED)"
+			} else {
+				sourceLabel = "UNSTARTED CURSUS PROJECTS"
+			}
+		}
+	}
+
+	if opts != nil && opts.jsonOut {
+		return writeJSON(out, projects)
+	}
+
+	width := detectTerminalWidth(out)
+	fmt.Fprintln(out, renderAvailableList(projects, sourceLabel, width))
+	return nil
+}
+
+func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	defer cancel()
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	res, err := resolveProject(ctx, client, me, query)
+	if err != nil {
+		return err
+	}
+	proj, err := client.GetProject(ctx, strconv.Itoa(res.ID))
+	if err != nil {
+		return err
+	}
+
+	var teams []api.Team
+	if res.ProjectUser != nil {
+		teams, _ = client.GetUserProjectTeams(ctx, me.ID, res.ID)
+	}
+
+	if opts != nil && opts.jsonOut {
+		return writeJSON(out, struct {
+			Project     *api.Project     `json:"project"`
+			ProjectUser *api.ProjectUser `json:"projects_user,omitempty"`
+			Teams       []api.Team       `json:"teams,omitempty"`
+		}{
+			Project:     proj,
+			ProjectUser: res.ProjectUser,
+			Teams:       teams,
+		})
+	}
+
+	campusID := 0
+	if len(me.Campus) > 0 {
+		campusID = me.Campus[0].ID
+	}
+	session := selectProjectSession(proj.ProjectSessions, campusID, primaryCursusID(me))
+	bestTeam := selectBestTeam(teams, res.ProjectUser)
+	width := detectTerminalWidth(out)
+	fmt.Fprintln(out, renderProjectInfo(proj, session, res.ProjectUser, bestTeam, width))
+	return nil
+}
+
+func runProjectClone(parentCtx context.Context, opts *rootOptions, query, targetDir string, printURL bool, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 2*time.Minute)
+	defer cancel()
+
+	if err := validateCloneDir(targetDir); err != nil {
+		return err
+	}
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	res, err := resolveProject(ctx, client, me, query)
+	if err != nil {
+		return err
+	}
+	if res.ProjectUser == nil {
+		return fmt.Errorf("you are not registered for %q (run 'intra project register %s' first)", res.Name, res.Slug)
+	}
+
+	teams, err := client.GetUserProjectTeams(ctx, me.ID, res.ID)
+	if err != nil {
+		return err
+	}
+	best := selectBestTeam(teams, res.ProjectUser)
+	if best == nil || strings.TrimSpace(best.RepoURL) == "" {
+		return fmt.Errorf("no Vogsphere repo_url found for %s (team status: %s)", res.Name, res.ProjectUser.Status)
+	}
+	if err := validateRepoURL(best.RepoURL); err != nil {
+		return err
+	}
+
+	if printURL {
+		fmt.Fprintln(out, best.RepoURL)
+		return nil
+	}
+
+	args := []string{"clone", "--", best.RepoURL}
+	if targetDir != "" {
+		args = append(args, targetDir)
+	}
+
+	fmt.Fprintf(out, "Cloning %s from Vogsphere...\n", res.Name)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = out
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("git clone failed: %w", err)
+	}
+	return nil
+}
+
+func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, action string, skipPrompt, openWeb bool, in io.Reader, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	defer cancel()
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	res, err := resolveProject(ctx, client, me, query)
+	if err != nil {
+		return err
+	}
+
+	intraURL := projectIntraURL(res.Slug, res.ID)
+
+	switch action {
+	case "register":
+		pu, err := client.RegisterProject(ctx, res.ID, me.ID)
+		if err != nil {
+			return handleMutationError("register", res.Name, intraURL, openWeb, out, err)
+		}
+		fmt.Fprintf(out, "Registered for %s (status: %s)\n", res.Name, pu.Status)
+		return nil
+
+	case "unregister":
+		if res.ProjectUser == nil {
+			return fmt.Errorf("you are not currently registered for %q", res.Name)
+		}
+		if !skipPrompt {
+			fmt.Fprintf(out, "Unregister from %s? [y/N]: ", res.Name)
+			line, _ := bufio.NewReader(in).ReadString('\n')
+			ans := strings.ToLower(strings.TrimSpace(line))
+			if ans != "y" && ans != "yes" {
+				fmt.Fprintln(out, "Canceled.")
+				return nil
+			}
+		}
+		if err := client.UnregisterProject(ctx, res.ProjectUser.ID, me.ID); err != nil {
+			return handleMutationError("unregister", res.Name, intraURL, openWeb, out, err)
+		}
+		fmt.Fprintf(out, "Unregistered from %s.\n", res.Name)
+		return nil
+
+	case "retry":
+		if err := client.RetryProject(ctx, res.ID, me.ID); err != nil {
+			return handleMutationError("retry", res.Name, intraURL, openWeb, out, err)
+		}
+		fmt.Fprintf(out, "Triggered retry for %s.\n", res.Name)
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported project action %q", action)
+	}
+}
+
+func handleMutationError(action, name, intraURL string, openWeb bool, out io.Writer, err error) error {
+	var apiErr *api.APIError
+	if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+		fmt.Fprintf(out, "42 Intra restricted API %s for %s (HTTP 403).\nOpen on Intra: %s\n", action, name, intraURL)
+		if openWeb {
+			if bErr := auth.OpenBrowser(intraURL); bErr != nil {
+				return fmt.Errorf("open browser: %w", bErr)
+			}
+			return nil
+		}
+		return fmt.Errorf("use 'intra project open %s' or re-run with --open", name)
+	}
+	return err
+}
+
+func runProjectSubject(parentCtx context.Context, opts *rootOptions, query, lang, outputPath string, noOpen, urlOnly bool, out io.Writer) error {
+	ctx, cancel := context.WithTimeout(parentCtx, 45*time.Second)
+	defer cancel()
+
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	me, err := client.GetMe(ctx)
+	if err != nil {
+		return err
+	}
+
+	res, err := resolveProject(ctx, client, me, query)
+	if err != nil {
+		return err
+	}
+
+	proj, err := client.GetProject(ctx, strconv.Itoa(res.ID))
+	if err != nil {
+		return err
+	}
+
+	atts := proj.Attachments
+	if len(atts) == 0 {
+		fetched, attErr := client.GetProjectAttachments(ctx, res.ID)
+		if attErr == nil {
+			atts = fetched
+		}
+	}
+
+	att := selectPDFAttachment(atts, lang)
+	intraURL := projectIntraURL(proj.Slug, proj.ID)
+
+	if att == nil || att.DownloadURL() == "" {
+		if urlOnly {
+			fmt.Fprintln(out, intraURL)
+			return nil
+		}
+		fmt.Fprintf(out, "Subject PDF attachment is not exposed by the API for %s.\nIntra page: %s\n", proj.Name, intraURL)
+		if noOpen {
+			return nil
+		}
+		return auth.OpenBrowser(intraURL)
+	}
+
+	pdfURL := att.DownloadURL()
+	if urlOnly {
+		fmt.Fprintln(out, pdfURL)
+		return nil
+	}
+
+	destPath := outputPath
+	fileMode := os.FileMode(0o644)
+	if destPath == "" {
+		pdfDir, dirErr := resolvePDFBaseDir()
+		if dirErr != nil {
+			return dirErr
+		}
+		safeName := sanitizePDFFilename(att.Name, proj.Slug, lang)
+		destPath = filepath.Join(pdfDir, safeName)
+		fileMode = 0o600
+	}
+
+	useCache := outputPath == "" && (opts == nil || !opts.noCache)
+	if useCache {
+		if st, statErr := os.Stat(destPath); statErr == nil && st.Size() > 5 {
+			fmt.Fprintf(out, "Using cached subject PDF: %s\n", destPath)
+			if noOpen {
+				return nil
+			}
+			return openLocalPath(destPath)
+		}
+	}
+
+	fmt.Fprintf(out, "Downloading subject PDF for %s...\n", proj.Name)
+	httpClient := &http.Client{Timeout: 30 * time.Second}
+	if err := downloadPDF(ctx, httpClient, pdfURL, destPath, fileMode); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Saved to %s\n", destPath)
+	if noOpen {
+		return nil
+	}
+	return openLocalPath(destPath)
+}
+
+type resolvedProject struct {
+	ID          int
+	Slug        string
+	Name        string
+	ProjectUser *api.ProjectUser
+}
+
+func resolveProject(ctx context.Context, client *api.Client, me *api.User, query string) (*resolvedProject, error) {
+	q := strings.TrimSpace(query)
+	if q == "" {
+		return nil, errors.New("project name, slug, or id is required")
+	}
+
+	enrolled := me.ProjectsUsers
+	if full, err := client.GetUserProjectsUsers(ctx, me.ID); err == nil && len(full) > 0 {
+		enrolled = full
+	}
+	primaryID := primaryCursusID(me)
+
+	if id, err := strconv.Atoi(q); err == nil && id > 0 {
+		for i := range enrolled {
+			if enrolled[i].Project.ID == id {
+				return &resolvedProject{
+					ID:          id,
+					Slug:        enrolled[i].Project.Slug,
+					Name:        enrolled[i].Project.Name,
+					ProjectUser: &enrolled[i],
+				}, nil
+			}
+		}
+		proj, err := client.GetProject(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
+	}
+
+	if pu := matchProjectUser(enrolled, q, primaryID); pu != nil {
+		return &resolvedProject{
+			ID:          pu.Project.ID,
+			Slug:        pu.Project.Slug,
+			Name:        pu.Project.Name,
+			ProjectUser: pu,
+		}, nil
+	}
+
+	if reg, err := client.GetRegisterableProjects(ctx, me.ID); err == nil && len(reg) > 0 {
+		if p := matchProject(reg, q); p != nil {
+			return &resolvedProject{ID: p.ID, Slug: p.Slug, Name: p.Name}, nil
+		}
+	}
+
+	if primaryID > 0 {
+		if cursusProjs, err := client.GetCursusProjects(ctx, primaryID); err == nil && len(cursusProjs) > 0 {
+			if p := matchProject(cursusProjs, q); p != nil {
+				return &resolvedProject{ID: p.ID, Slug: p.Slug, Name: p.Name}, nil
+			}
+		}
+	}
+
+	proj, err := client.GetProject(ctx, q)
+	if err != nil {
+		return nil, fmt.Errorf("could not resolve project %q: %w", q, err)
+	}
+	return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
+}
+
+func matchProjectUser(list []api.ProjectUser, query string, primaryCursus int) *api.ProjectUser {
+	normQ := normalizeProjectKey(query)
+	bestIdx := -1
+	bestScore := 0
+
+	for i := range list {
+		score := scoreProjectMatch(list[i].Project.Slug, list[i].Project.Name, query, normQ)
+		if score == 0 {
+			continue
+		}
+		if primaryCursus > 0 && containsInt(list[i].CursusIDs, primaryCursus) {
+			score += 10
+		}
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return &list[bestIdx]
+	}
+	return nil
+}
+
+func matchProject(list []api.Project, query string) *api.Project {
+	normQ := normalizeProjectKey(query)
+	bestIdx := -1
+	bestScore := 0
+
+	for i := range list {
+		score := scoreProjectMatch(list[i].Slug, list[i].Name, query, normQ)
+		if score > bestScore {
+			bestScore = score
+			bestIdx = i
+		}
+	}
+	if bestIdx >= 0 {
+		return &list[bestIdx]
+	}
+	return nil
+}
+
+func scoreProjectMatch(slug, name, rawQuery, normQuery string) int {
+	if strings.EqualFold(slug, rawQuery) {
+		return 100
+	}
+	if strings.EqualFold(name, rawQuery) {
+		return 90
+	}
+	if normalizeProjectKey(name) == normQuery {
+		return 80
+	}
+	if suffix := stripProjectPrefix(strings.ToLower(slug)); normalizeProjectKey(suffix) == normQuery {
+		return 75
+	}
+	if normalizeProjectKey(slug) == normQuery {
+		return 70
+	}
+	if strings.Contains(normalizeProjectKey(name), normQuery) || strings.Contains(normalizeProjectKey(slug), normQuery) {
+		return 30
+	}
+	return 0
+}
+
+func stripProjectPrefix(slug string) string {
+	for _, prefix := range []string{"42cursus-", "42next-", "c-piscine-"} {
+		if strings.HasPrefix(slug, prefix) {
+			return strings.TrimPrefix(slug, prefix)
+		}
+	}
+	return slug
+}
+
+func normalizeProjectKey(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	s = strings.ReplaceAll(s, "_", "-")
+	return s
+}
+
+func containsInt(list []int, target int) bool {
+	for _, v := range list {
+		if v == target {
+			return true
+		}
+	}
+	return false
+}
+
+func primaryCursusID(me *api.User) int {
+	if me == nil {
+		return 0
+	}
+	if cu := primaryCursus(me.CursusUsers); cu != nil {
+		if cu.CursusID > 0 {
+			return cu.CursusID
+		}
+		return cu.Cursus.ID
+	}
+	return 0
+}
+
+func filterProjectUsers(list []api.ProjectUser, primaryID int, allCursus bool, statusFilter string) []api.ProjectUser {
+	statusFilter = strings.ToLower(strings.TrimSpace(statusFilter))
+	var out []api.ProjectUser
+	for _, pu := range list {
+		if !allCursus && primaryID > 0 && len(pu.CursusIDs) > 0 && !containsInt(pu.CursusIDs, primaryID) {
+			continue
+		}
+		switch statusFilter {
+		case "", "all":
+		case "active":
+			if pu.Status == "finished" {
+				continue
+			}
+		default:
+			if strings.ToLower(pu.Status) != statusFilter {
+				continue
+			}
+		}
+		out = append(out, pu)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		ai := out[i].Status != "finished"
+		aj := out[j].Status != "finished"
+		if ai != aj {
+			return ai
+		}
+		ti := time.Time{}
+		tj := time.Time{}
+		if out[i].MarkedAt != nil {
+			ti = *out[i].MarkedAt
+		}
+		if out[j].MarkedAt != nil {
+			tj = *out[j].MarkedAt
+		}
+		return ti.After(tj)
+	})
+	return out
+}
+
+func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.ProjectUser) []api.Project {
+	seen := make(map[int]struct{}, len(enrolled))
+	for _, pu := range enrolled {
+		seen[pu.Project.ID] = struct{}{}
+	}
+	var out []api.Project
+	for _, p := range cursusProjects {
+		if p.Exam {
+			continue
+		}
+		if _, ok := seen[p.ID]; ok {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+func selectProjectSession(sessions []api.ProjectSession, campusID, cursusID int) *api.ProjectSession {
+	if len(sessions) == 0 {
+		return nil
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		if campusID > 0 && s.CampusID != nil && *s.CampusID == campusID && (cursusID == 0 || (s.CursusID != nil && *s.CursusID == cursusID)) {
+			return s
+		}
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		if s.CampusID == nil && cursusID > 0 && s.CursusID != nil && *s.CursusID == cursusID {
+			return s
+		}
+	}
+	for i := range sessions {
+		s := &sessions[i]
+		if cursusID > 0 && s.CursusID != nil && *s.CursusID == cursusID {
+			return s
+		}
+	}
+	return &sessions[0]
+}
+
+func selectBestTeam(teams []api.Team, pu *api.ProjectUser) *api.Team {
+	if len(teams) == 0 {
+		return nil
+	}
+	if pu != nil && pu.CurrentTeamID != nil {
+		for i := range teams {
+			if teams[i].ID == *pu.CurrentTeamID && strings.TrimSpace(teams[i].RepoURL) != "" {
+				return &teams[i]
+			}
+		}
+	}
+	for i := len(teams) - 1; i >= 0; i-- {
+		if strings.TrimSpace(teams[i].RepoURL) != "" {
+			return &teams[i]
+		}
+	}
+	return &teams[len(teams)-1]
+}
+
+func validateRepoURL(raw string) error {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return errors.New("repository URL is empty")
+	}
+	if strings.HasPrefix(trimmed, "-") {
+		return fmt.Errorf("refusing suspicious repository URL %q", trimmed)
+	}
+	if strings.HasPrefix(trimmed, "git@") || strings.HasPrefix(trimmed, "ssh://") || strings.HasPrefix(trimmed, "https://") {
+		return nil
+	}
+	return fmt.Errorf("unsupported repository URL scheme in %q", trimmed)
+}
+
+func validateCloneDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if strings.HasPrefix(strings.TrimSpace(dir), "-") {
+		return fmt.Errorf("refusing clone target directory starting with '-': %q", dir)
+	}
+	return nil
+}
+
+func selectPDFAttachment(atts []api.Attachment, lang string) *api.Attachment {
+	var pdfs []api.Attachment
+	for _, a := range atts {
+		if strings.EqualFold(a.Type, "Pdf") || strings.HasSuffix(strings.ToLower(a.DownloadURL()), ".pdf") {
+			if a.DownloadURL() != "" {
+				pdfs = append(pdfs, a)
+			}
+		}
+	}
+	if len(pdfs) == 0 {
+		return nil
+	}
+	for i := range pdfs {
+		if pdfs[i].Language != nil && strings.EqualFold(pdfs[i].Language.Identifier, lang) {
+			return &pdfs[i]
+		}
+	}
+	return &pdfs[0]
+}
+
+func sanitizePDFFilename(name, slug, lang string) string {
+	candidate := strings.TrimSpace(name)
+	if candidate == "" {
+		candidate = fmt.Sprintf("%s.%s.subject.pdf", slug, lang)
+	}
+	candidate = filepath.Base(candidate)
+	candidate = strings.ReplaceAll(candidate, " ", "_")
+	if !strings.HasSuffix(strings.ToLower(candidate), ".pdf") {
+		candidate += ".pdf"
+	}
+	return candidate
+}
+
+func projectIntraURL(slug string, id int) string {
+	if strings.TrimSpace(slug) != "" {
+		return intraProjectsWebBase + slug
+	}
+	return fmt.Sprintf("%s%d", intraProjectsWebBase, id)
+}
+
+func renderProjectList(projects []api.ProjectUser, statusFilter string, allCursus bool, width int) string {
+	width = clampInt(width, minProfileWidth, maxProfileWidth)
+	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+	okStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
+	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"})
+	boldStyle := lipgloss.NewStyle().Bold(true)
+	valueStyle := lipgloss.NewStyle()
+
+	title := fmt.Sprintf("PROJECTS (%d)", len(projects))
+	if allCursus {
+		title = fmt.Sprintf("ALL CURSUS PROJECTS (%d)", len(projects))
+	}
+	if statusFilter != "" && statusFilter != "all" {
+		title += " · " + strings.ToUpper(statusFilter)
+	}
+
+	var lines []string
+	lines = append(lines, sectionHeader(title, boldStyle, mutedStyle, width))
+	if len(projects) == 0 {
+		lines = append(lines, mutedStyle.Render("  No matching projects found."))
+		return strings.Join(lines, "\n")
+	}
+
+	showTry := width >= 66
+	markColW := 7
+	statusColW := 16
+	if width >= 70 {
+		statusColW = 22
+	}
+	overhead := 4 + 2 + statusColW + 2 + markColW
+	if showTry {
+		overhead += 5
+	}
+	nameW := clampInt(width-overhead, 12, 30)
+
+	for _, pu := range projects {
+		icon := warnStyle.Render("●")
+		statusStyled := warnStyle.Render(truncatePad(humanStatus(pu.Status), statusColW))
+		if pu.Status == "finished" {
+			if pu.Validated != nil && !*pu.Validated {
+				icon = warnStyle.Render("✗")
+			} else {
+				icon = okStyle.Render("✓")
+			}
+			statusStyled = mutedStyle.Render(truncatePad(humanStatus(pu.Status), statusColW))
+		}
+
+		markStr := "   —   "
+		if pu.FinalMark != nil {
+			markStr = fmt.Sprintf("%3d/100", *pu.FinalMark)
+		}
+
+		row := fmt.Sprintf("  %s %s  %s  %s",
+			icon,
+			valueStyle.Render(truncatePad(pu.Project.Name, nameW)),
+			statusStyled,
+			boldStyle.Render(markStr),
+		)
+		if showTry {
+			row += "  " + mutedStyle.Render(fmt.Sprintf("#%d", pu.Occurrence))
+		}
+		lines = append(lines, row)
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func renderAvailableList(projects []api.Project, title string, width int) string {
+	width = clampInt(width, minProfileWidth, maxProfileWidth)
+	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	boldStyle := lipgloss.NewStyle().Bold(true)
+	valueStyle := lipgloss.NewStyle()
+
+	var lines []string
+	lines = append(lines, sectionHeader(fmt.Sprintf("%s (%d)", title, len(projects)), boldStyle, mutedStyle, width))
+	if len(projects) == 0 {
+		lines = append(lines, mutedStyle.Render("  No available projects returned."))
+		return strings.Join(lines, "\n")
+	}
+
+	limit := len(projects)
+	if limit > 25 {
+		limit = 25
+	}
+	showSlug := width >= 66
+	xpW := 9
+	slugW := 22
+	overhead := 4 + 2 + xpW
+	if showSlug {
+		overhead += 2 + slugW
+	}
+	nameW := clampInt(width-overhead, 14, 34)
+
+	for _, p := range projects[:limit] {
+		xpStr := fmt.Sprintf("%5d XP", p.Difficulty)
+		row := fmt.Sprintf("  %s %s", accentStyle.Render("○"), valueStyle.Render(truncatePad(p.Name, nameW)))
+		if showSlug {
+			row += "  " + mutedStyle.Render(truncatePad(p.Slug, slugW))
+		}
+		row += "  " + boldStyle.Render(xpStr)
+		lines = append(lines, row)
+	}
+	if len(projects) > limit {
+		lines = append(lines, mutedStyle.Render(fmt.Sprintf("  … and %d more (use --json for full list)", len(projects)-limit)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderProjectInfo(proj *api.Project, session *api.ProjectSession, pu *api.ProjectUser, team *api.Team, width int) string {
+	width = clampInt(width, minProfileWidth, maxProfileWidth)
+	mutedStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+	accent := lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"}
+	okStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
+	warnStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"})
+	boldStyle := lipgloss.NewStyle().Bold(true)
+	valueStyle := lipgloss.NewStyle()
+
+	innerWidth := width - 6
+	var bannerLines []string
+	bannerLines = append(bannerLines, boldStyle.Render(truncateRunes(proj.Name, innerWidth)))
+	bannerLines = append(bannerLines, mutedStyle.Render(truncateRunes(fmt.Sprintf("slug: %s · id: %d", proj.Slug, proj.ID), innerWidth)))
+
+	bannerBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accent).
+		Padding(1, 2).
+		Width(width - 2).
+		Render(strings.Join(bannerLines, "\n"))
+
+	var sections []string
+	sections = append(sections, bannerBox)
+
+	// Details
+	xp := proj.Difficulty
+	estimate := "—"
+	mode := "—"
+	desc := ""
+	var objectives []string
+	if session != nil {
+		if session.Difficulty > 0 {
+			xp = session.Difficulty
+		}
+		if strings.TrimSpace(session.EstimateTime) != "" {
+			estimate = session.EstimateTime
+		}
+		if session.Solo {
+			mode = "Solo"
+		} else if session.MaxPeople != nil && *session.MaxPeople > 1 {
+			mode = fmt.Sprintf("Group (max %d)", *session.MaxPeople)
+		} else {
+			mode = "Group"
+		}
+		desc = strings.TrimSpace(session.Description)
+		objectives = session.Objectives
+	}
+
+	var detailRows []string
+	detailRows = append(detailRows,
+		renderKV("XP", boldValue(boldStyle, fmt.Sprintf("%d", xp)), mutedStyle, 12),
+		renderKV("Mode", valueStyle.Render(mode), mutedStyle, 12),
+		renderKV("Estimate", valueStyle.Render(estimate), mutedStyle, 12),
+	)
+	if pu != nil {
+		stStyled := warnStyle.Render(humanStatus(pu.Status))
+		if pu.Status == "finished" {
+			stStyled = okStyle.Render(humanStatus(pu.Status))
+		}
+		if pu.FinalMark != nil {
+			stStyled += " " + boldStyle.Render(fmt.Sprintf("(%d/100)", *pu.FinalMark))
+		}
+		detailRows = append(detailRows, renderKV("Your Status", stStyled, mutedStyle, 12))
+	}
+	if team != nil && strings.TrimSpace(team.RepoURL) != "" {
+		detailRows = append(detailRows, renderKV("Repo", valueStyle.Render(truncateRunes(team.RepoURL, width-16)), mutedStyle, 12))
+	}
+	detailRows = append(detailRows, renderKV("Intra URL", mutedStyle.Render(truncateRunes(projectIntraURL(proj.Slug, proj.ID), width-16)), mutedStyle, 12))
+
+	sections = append(sections, "", sectionHeader("DETAILS", boldStyle, mutedStyle, width), strings.Join(detailRows, "\n"))
+
+	if desc != "" {
+		sections = append(sections, "", sectionHeader("DESCRIPTION", boldStyle, mutedStyle, width))
+		for _, line := range wrapText(desc, width-2) {
+			sections = append(sections, "  "+valueStyle.Render(line))
+		}
+	}
+
+	if len(objectives) > 0 {
+		sections = append(sections, "", sectionHeader("OBJECTIVES", boldStyle, mutedStyle, width))
+		for _, obj := range objectives {
+			sections = append(sections, "  • "+valueStyle.Render(truncateRunes(obj, width-4)))
+		}
+	}
+
+	if proj.Parent != nil {
+		sections = append(sections, "", sectionHeader("PREREQUISITE", boldStyle, mutedStyle, width),
+			"  "+valueStyle.Render(truncateRunes(proj.Parent.Name+" ("+proj.Parent.Slug+")", width-2)))
+	}
+
+	return strings.Join(sections, "\n")
+}
+
+func boldValue(style lipgloss.Style, s string) string {
+	return style.Render(s)
+}
+
+func wrapText(text string, maxWidth int) []string {
+	if maxWidth <= 10 {
+		maxWidth = 10
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := words[0]
+	for _, w := range words[1:] {
+		if utf8.RuneCountInString(cur)+1+utf8.RuneCountInString(w) <= maxWidth {
+			cur += " " + w
+		} else {
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	lines = append(lines, cur)
+	return lines
+}
+
+func writeJSON(out io.Writer, v any) error {
+	enc := json.NewEncoder(out)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func resolvePDFBaseDir() (string, error) {
+	store, err := config.NewDefaultStore()
+	if err == nil {
+		if cfg, cErr := store.LoadConfig(); cErr == nil && strings.TrimSpace(cfg.PDFDir) != "" {
+			return cfg.PDFDir, nil
+		}
+	}
+	cacheDir, err := config.DefaultCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cacheDir, "pdfs"), nil
+}

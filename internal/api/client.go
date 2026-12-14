@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,10 +27,13 @@ const (
 	maxRateRetries     = 2
 	maxRetryAfterDelay = 10 * time.Second
 
-	ttlProfile       = 2 * time.Minute
-	ttlCoalitions    = 10 * time.Minute
-	ttlLocationStats = 5 * time.Minute
-	ttlEvaluations   = 1 * time.Minute
+	ttlProfile        = 2 * time.Minute
+	ttlCoalitions     = 10 * time.Minute
+	ttlLocationStats  = 5 * time.Minute
+	ttlEvaluations    = 1 * time.Minute
+	ttlProject        = 10 * time.Minute
+	ttlTeams          = 1 * time.Minute
+	ttlCursusProjects = 15 * time.Minute
 )
 
 var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
@@ -173,6 +177,187 @@ func (c *Client) GetMyUpcomingEvaluations(ctx context.Context) ([]ScaleTeam, err
 	return evals, nil
 }
 
+// GetProject fetches full details for a project by numeric ID or slug.
+func (c *Client) GetProject(ctx context.Context, idOrSlug string) (*Project, error) {
+	idOrSlug = strings.TrimSpace(idOrSlug)
+	if idOrSlug == "" {
+		return nil, errors.New("project id or slug is required")
+	}
+	var project Project
+	path := "/v2/projects/" + url.PathEscape(idOrSlug)
+	if err := c.getJSON(ctx, path, ttlProject, &project); err != nil {
+		return nil, fmt.Errorf("get project %q: %w", idOrSlug, err)
+	}
+	return &project, nil
+}
+
+// GetProjectAttachments fetches attachments (PDF subjects, links) for a project.
+func (c *Client) GetProjectAttachments(ctx context.Context, projectID int) ([]Attachment, error) {
+	if projectID <= 0 {
+		return nil, errors.New("project id must be positive")
+	}
+	var atts []Attachment
+	path := fmt.Sprintf("/v2/projects/%d/attachments", projectID)
+	if err := c.getJSON(ctx, path, ttlProject, &atts); err != nil {
+		return nil, fmt.Errorf("get attachments for project %d: %w", projectID, err)
+	}
+	return atts, nil
+}
+
+// GetUserProjectsUsers fetches up to 100 project registrations for a user.
+func (c *Client) GetUserProjectsUsers(ctx context.Context, userID int) ([]ProjectUser, error) {
+	if userID <= 0 {
+		return nil, errors.New("user id must be positive")
+	}
+	var list []ProjectUser
+	path := fmt.Sprintf("/v2/users/%d/projects_users?page[size]=100", userID)
+	if err := c.getJSON(ctx, path, ttlProfile, &list); err != nil {
+		return nil, fmt.Errorf("get projects_users for user %d: %w", userID, err)
+	}
+	return list, nil
+}
+
+// GetUserProjectTeams fetches the user's teams (and repo_url) for a specific project.
+func (c *Client) GetUserProjectTeams(ctx context.Context, userID, projectID int) ([]Team, error) {
+	if userID <= 0 || projectID <= 0 {
+		return nil, errors.New("user id and project id must be positive")
+	}
+	var teams []Team
+	path := fmt.Sprintf("/v2/users/%d/projects/%d/teams", userID, projectID)
+	if err := c.getJSON(ctx, path, ttlTeams, &teams); err != nil {
+		return nil, fmt.Errorf("get teams for user %d project %d: %w", userID, projectID, err)
+	}
+	return teams, nil
+}
+
+// GetRegisterableProjects fetches projects for which the user is eligible to register.
+func (c *Client) GetRegisterableProjects(ctx context.Context, userID int) ([]Project, error) {
+	if userID <= 0 {
+		return nil, errors.New("user id must be positive")
+	}
+	var projects []Project
+	path := fmt.Sprintf("/v2/users/%d/projects_users/registration", userID)
+	if err := c.getJSON(ctx, path, ttlProfile, &projects); err != nil {
+		return nil, fmt.Errorf("get registerable projects for user %d: %w", userID, err)
+	}
+	return projects, nil
+}
+
+// GetCursusProjects fetches up to 100 projects in a cursus sorted by difficulty.
+func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project, error) {
+	if cursusID <= 0 {
+		return nil, errors.New("cursus id must be positive")
+	}
+	var projects []Project
+	path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=100&sort=difficulty", cursusID)
+	if err := c.getJSON(ctx, path, ttlCursusProjects, &projects); err != nil {
+		return nil, fmt.Errorf("get projects for cursus %d: %w", cursusID, err)
+	}
+	return projects, nil
+}
+
+// RegisterProject registers a user for a project via POST /v2/projects/:id/register.
+func (c *Client) RegisterProject(ctx context.Context, projectID, userID int) (*ProjectUser, error) {
+	if projectID <= 0 || userID <= 0 {
+		return nil, errors.New("project id and user id must be positive")
+	}
+	body := map[string]any{
+		"projects_user": map[string]int{
+			"project_id": projectID,
+			"user_id":    userID,
+		},
+	}
+	var pu ProjectUser
+	path := fmt.Sprintf("/v2/projects/%d/register", projectID)
+	if err := c.postJSON(ctx, path, body, &pu); err != nil {
+		return nil, fmt.Errorf("register project %d: %w", projectID, err)
+	}
+	c.invalidateUserProjectCaches(userID)
+	return &pu, nil
+}
+
+// UnregisterProject removes a user's registration via DELETE /v2/projects_users/:id.
+func (c *Client) UnregisterProject(ctx context.Context, projectUserID, userID int) error {
+	if projectUserID <= 0 {
+		return errors.New("projects_user id must be positive")
+	}
+	path := fmt.Sprintf("/v2/projects_users/%d", projectUserID)
+	if err := c.deleteReq(ctx, path); err != nil {
+		return fmt.Errorf("unregister projects_user %d: %w", projectUserID, err)
+	}
+	if userID > 0 {
+		c.invalidateUserProjectCaches(userID)
+	}
+	return nil
+}
+
+// RetryProject retries a project via PATCH /v2/projects/:id/retry.
+func (c *Client) RetryProject(ctx context.Context, projectID, userID int) error {
+	if projectID <= 0 {
+		return errors.New("project id must be positive")
+	}
+	path := fmt.Sprintf("/v2/projects/%d/retry", projectID)
+	if err := c.patchJSON(ctx, path, nil, nil); err != nil {
+		return fmt.Errorf("retry project %d: %w", projectID, err)
+	}
+	if userID > 0 {
+		c.invalidateUserProjectCaches(userID)
+	}
+	return nil
+}
+
+// InvalidateCache deletes cached GET responses for the given API paths.
+func (c *Client) InvalidateCache(paths ...string) {
+	if c.cache == nil {
+		return
+	}
+	for _, p := range paths {
+		_ = c.cache.Delete("GET:" + c.baseURL + p)
+	}
+}
+
+func (c *Client) invalidateUserProjectCaches(userID int) {
+	c.InvalidateCache(
+		"/v2/me",
+		fmt.Sprintf("/v2/users/%d/projects_users?page[size]=100", userID),
+		fmt.Sprintf("/v2/users/%d/projects_users/registration", userID),
+	)
+}
+
+func (c *Client) postJSON(ctx context.Context, path string, payload any, dst any) error {
+	return c.sendJSON(ctx, http.MethodPost, path, payload, dst)
+}
+
+func (c *Client) patchJSON(ctx context.Context, path string, payload any, dst any) error {
+	return c.sendJSON(ctx, http.MethodPatch, path, payload, dst)
+}
+
+func (c *Client) sendJSON(ctx context.Context, method, path string, payload any, dst any) error {
+	var bodyBytes []byte
+	if payload != nil {
+		var err error
+		bodyBytes, err = json.Marshal(payload)
+		if err != nil {
+			return fmt.Errorf("encode request for %s %s: %w", method, path, err)
+		}
+	}
+	raw, err := c.doWithAuthAndRateLimit(ctx, method, path, bodyBytes)
+	if err != nil {
+		return err
+	}
+	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, dst); err != nil {
+			return fmt.Errorf("decode response for %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) deleteReq(ctx context.Context, path string) error {
+	_, err := c.doWithAuthAndRateLimit(ctx, http.MethodDelete, path, nil)
+	return err
+}
+
 func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, dst any) error {
 	cacheKey := "GET:" + c.baseURL + path
 	if c.cache != nil && !c.noCache && ttl > 0 {
@@ -195,7 +380,7 @@ func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, ds
 	return nil
 }
 
-func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, body io.Reader) ([]byte, error) {
+func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte) ([]byte, error) {
 	if c.tokenProvider == nil {
 		return nil, errors.New("token provider is not configured")
 	}
@@ -213,13 +398,20 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			}
 		}
 
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
+		var bodyReader io.Reader
+		if len(bodyBytes) > 0 {
+			bodyReader = bytes.NewReader(bodyBytes)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 		if err != nil {
 			return nil, fmt.Errorf("build request %s %s: %w", method, path, err)
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("User-Agent", "42-cli/"+version.Version)
 		req.Header.Set("Accept", "application/json")
+		if len(bodyBytes) > 0 {
+			req.Header.Set("Content-Type", "application/json")
+		}
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
