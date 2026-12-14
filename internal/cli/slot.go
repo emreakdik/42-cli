@@ -23,13 +23,30 @@ func newSlotCmd(opts *rootOptions) *cobra.Command {
 		Use:     "slot",
 		Aliases: []string{"slots"},
 		Short:   "Manage your evaluation slots and check project availability",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isInteractiveTTY() {
+				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)
+				defer cancel()
+				client, err := buildAPIClient(opts)
+				if err != nil {
+					return err
+				}
+				me, err := client.GetMe(ctx)
+				if err != nil {
+					return err
+				}
+				return runSlotScheduler(ctx, client, me, false, cmd.OutOrStdout())
+			}
+			return runSlotList(cmd.Context(), opts, false, cmd.OutOrStdout())
+		},
 	}
 
 	cmd.AddCommand(
 		newSlotListCmd(opts),
 		newSlotAvailableCmd(opts),
-		newSlotCreateCmd(opts),
-		newSlotDeleteCmd(opts),
+		newSlotOpenCmd(opts),
+		newSlotCloseCmd(opts),
 	)
 	return cmd
 }
@@ -64,17 +81,18 @@ func newSlotAvailableCmd(opts *rootOptions) *cobra.Command {
 	}
 }
 
-func newSlotCreateCmd(opts *rootOptions) *cobra.Command {
+func newSlotOpenCmd(opts *rootOptions) *cobra.Command {
 	var fromStr string
 	var toStr string
 	var durStr string
 
 	cmd := &cobra.Command{
-		Use:     "create",
-		Aliases: []string{"add", "new"},
-		Short:   "Open new evaluation slots on 42 Intra",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runSlotCreate(cmd.Context(), opts, fromStr, toStr, durStr, cmd.OutOrStdout())
+		Use:     "open [time-spec...]",
+		Aliases: []string{"create", "add", "new"},
+		Short:   "Open evaluation slots (interactive scheduler or e.g. '14:00-16:00', '+1h 2h')",
+		Args:    cobra.MaximumNArgs(3),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return runSlotOpen(cmd.Context(), opts, args, fromStr, toStr, durStr, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringVar(&fromStr, "from", "", "Start time (e.g., 14:00, 'tomorrow 15:30', '2026-12-16 14:00')")
@@ -83,22 +101,20 @@ func newSlotCreateCmd(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func newSlotDeleteCmd(opts *rootOptions) *cobra.Command {
+func newSlotCloseCmd(opts *rootOptions) *cobra.Command {
 	var yes bool
+	var all bool
 	cmd := &cobra.Command{
-		Use:     "delete [slot-id]",
-		Aliases: []string{"rm", "del"},
-		Short:   "Delete free evaluation slots",
-		Args:    cobra.MaximumNArgs(1),
+		Use:     "close [id-or-range...]",
+		Aliases: []string{"delete", "rm", "del"},
+		Short:   "Close free evaluation slots (interactive, by time range, ID, or --all)",
+		Args:    cobra.MaximumNArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			arg := ""
-			if len(args) == 1 {
-				arg = args[0]
-			}
-			return runSlotDelete(cmd.Context(), opts, arg, yes, cmd.InOrStdin(), cmd.OutOrStdout())
+			return runSlotClose(cmd.Context(), opts, args, yes, all, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
+	cmd.Flags().BoolVar(&all, "all", false, "Close all unbooked future evaluation slots")
 	return cmd
 }
 
@@ -225,8 +241,29 @@ func runSlotAvailable(parentCtx context.Context, opts *rootOptions, query string
 	return nil
 }
 
-func runSlotCreate(parentCtx context.Context, opts *rootOptions, fromStr, toStr, durStr string, out io.Writer) error {
-	begin, end, err := parseSlotTimeRange(fromStr, toStr, durStr, time.Now())
+func runSlotOpen(parentCtx context.Context, opts *rootOptions, args []string, fromStr, toStr, durStr string, out io.Writer) error {
+	hasFlags := strings.TrimSpace(fromStr) != "" || strings.TrimSpace(toStr) != "" || strings.TrimSpace(durStr) != ""
+	if len(args) == 0 && !hasFlags {
+		if isInteractiveTTY() {
+			ctx, cancel := context.WithTimeout(parentCtx, 5*time.Minute)
+			defer cancel()
+			client, err := buildAPIClient(opts)
+			if err != nil {
+				return err
+			}
+			me, err := client.GetMe(ctx)
+			if err != nil {
+				return err
+			}
+			return runSlotScheduler(ctx, client, me, false, out)
+		}
+		return &UserError{
+			Message: "Specify a time range or run interactively.",
+			Hint:    "Examples: 'intra slot open 14:00-16:00' or 'intra slot open +1h 2h'",
+		}
+	}
+
+	begin, end, err := parseSlotArgs(args, fromStr, toStr, durStr, time.Now())
 	if err != nil {
 		return err
 	}
@@ -249,9 +286,9 @@ func runSlotCreate(parentCtx context.Context, opts *rootOptions, fromStr, toStr,
 		if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusUnprocessableEntity || apiErr.StatusCode == http.StatusForbidden) {
 			detail := cleanAPIMessage(apiErr.Message)
 			return &UserError{
-				Message: "Could not create the requested evaluation slot.",
+				Message: "Could not open the requested evaluation slots.",
 				Detail:  detail,
-				Hint:    "42 Intra requires slots to start in the future (usually at least 1 hour ahead), align to 15-minute marks, and not overlap existing slots.",
+				Hint:    "42 Intra requires new slots to start at least 1 hour from now, align to 15-minute marks, and not overlap existing slots.",
 				Cause:   err,
 			}
 		}
@@ -264,9 +301,9 @@ func runSlotCreate(parentCtx context.Context, opts *rootOptions, fromStr, toStr,
 
 	slotCount := len(created)
 	if slotCount == 0 {
-		slotCount = int(end.Sub(begin) / (15 * time.Minute))
+		slotCount = int(end.Sub(begin) / slotStep)
 	}
-	fmt.Fprintf(out, "Created %d evaluation slot(s): %s  %s - %s (%s)\n",
+	fmt.Fprintf(out, "Opened %d evaluation slot(s): %s  %s - %s (%s)\n",
 		slotCount,
 		begin.Local().Format("Mon 02 Jan"),
 		begin.Local().Format("15:04"),
@@ -276,7 +313,34 @@ func runSlotCreate(parentCtx context.Context, opts *rootOptions, fromStr, toStr,
 	return nil
 }
 
-func runSlotDelete(parentCtx context.Context, opts *rootOptions, idArg string, skipPrompt bool, in io.Reader, out io.Writer) error {
+func runSlotClose(parentCtx context.Context, opts *rootOptions, args []string, skipPrompt, closeAll bool, in io.Reader, out io.Writer) error {
+	if closeAll && len(args) > 0 {
+		return &UserError{
+			Message: "Use either --all or specific slot arguments, not both.",
+			Hint:    "Run 'intra slot close --all' or 'intra slot close 14:00-16:00'.",
+		}
+	}
+
+	if len(args) == 0 && !closeAll {
+		if !isInteractiveTTY() {
+			return &UserError{
+				Message: "Specify a slot ID, time range, or --all when not running interactively.",
+				Hint:    "Examples: 'intra slot close 14:00-16:00', 'intra slot close --all', or 'intra slot close 12345'.",
+			}
+		}
+		ctx, cancel := context.WithTimeout(parentCtx, 5*time.Minute)
+		defer cancel()
+		client, err := buildAPIClient(opts)
+		if err != nil {
+			return err
+		}
+		me, err := client.GetMe(ctx)
+		if err != nil {
+			return err
+		}
+		return runSlotScheduler(ctx, client, me, true, out)
+	}
+
 	ctx, cancel := context.WithTimeout(parentCtx, 45*time.Second)
 	defer cancel()
 
@@ -284,7 +348,6 @@ func runSlotDelete(parentCtx context.Context, opts *rootOptions, idArg string, s
 	if err != nil {
 		return err
 	}
-
 	slots, err := client.GetMySlots(ctx)
 	if err != nil {
 		return err
@@ -293,75 +356,69 @@ func runSlotDelete(parentCtx context.Context, opts *rootOptions, idArg string, s
 	var targetIDs []int
 	var label string
 
-	if strings.TrimSpace(idArg) != "" {
-		slotID, convErr := strconv.Atoi(strings.TrimSpace(idArg))
-		if convErr != nil || slotID <= 0 {
-			return &UserError{
-				Message: fmt.Sprintf("Invalid slot ID %q.", idArg),
-				Hint:    "Pass a numeric slot ID from 'intra slot list --raw', or run 'intra slot delete' interactively.",
-			}
-		}
-		for _, s := range slots {
-			if s.ID == slotID && s.IsBooked() {
-				return &UserError{
-					Message: fmt.Sprintf("Slot #%d is already booked for an evaluation and cannot be deleted.", slotID),
-					Hint:    "Only unbooked (free) slots can be removed.",
-				}
-			}
-		}
-		targetIDs = []int{slotID}
-		label = fmt.Sprintf("slot #%d", slotID)
-	} else {
-		if !isInteractiveTTY() {
-			return &UserError{
-				Message: "A slot ID is required when not running interactively.",
-				Hint:    "Run 'intra slot list --raw' to inspect slot IDs, or run interactively to pick a block.",
-			}
-		}
-
-		var free []api.Slot
+	if closeAll {
 		for _, s := range slots {
 			if !s.IsBooked() {
-				free = append(free, s)
+				targetIDs = append(targetIDs, s.ID)
 			}
 		}
-		blocks := mergeSlots(free)
-		if len(blocks) == 0 {
+		if len(targetIDs) == 0 {
 			return &UserError{
-				Message: "You have no free evaluation slots to delete.",
-				Hint:    "Run 'intra slot create --from 14:00 --duration 1h' to add evaluation availability.",
+				Message: "You have no free evaluation slots to close.",
+				Hint:    "Run 'intra slot open 14:00-16:00' or 'intra slot' to add availability.",
 			}
 		}
+		label = fmt.Sprintf("all %d free evaluation slot(s)", len(targetIDs))
+	} else if len(args) == 1 {
+		if slotID, convErr := strconv.Atoi(strings.TrimSpace(args[0])); convErr == nil {
+			if slotID <= 0 {
+				return &UserError{
+					Message: fmt.Sprintf("Invalid slot ID %q.", args[0]),
+					Hint:    "Pass a positive numeric slot ID from 'intra slot list --raw'.",
+				}
+			}
+			for _, s := range slots {
+				if s.ID == slotID && s.IsBooked() {
+					return &UserError{
+						Message: fmt.Sprintf("Slot #%d is already booked for an evaluation and cannot be closed.", slotID),
+						Hint:    "Only unbooked (free) slots can be closed.",
+					}
+				}
+			}
+			targetIDs = []int{slotID}
+			label = fmt.Sprintf("slot #%d", slotID)
+		}
+	}
 
-		items := make([]PickerItem, 0, len(blocks))
-		for i, b := range blocks {
-			items = append(items, PickerItem{
-				Title:    fmt.Sprintf("%s · %s - %s", b.BeginAt.Local().Format("Mon 02 Jan"), b.BeginAt.Local().Format("15:04"), b.EndAt.Local().Format("15:04")),
-				Subtitle: fmt.Sprintf("%s (%d x 15m slot)", formatSlotDuration(b.Duration()), len(b.SlotIDs)),
-				Badge:    "free",
-				Value:    strconv.Itoa(i),
-			})
-		}
-		chosen, pErr := runPicker("Select an evaluation slot block to delete", items)
+	if len(targetIDs) == 0 {
+		begin, end, pErr := parseSlotArgsWithOptions(args, "", "", "", time.Now(), true)
 		if pErr != nil {
-			if errors.Is(pErr, ErrPickerCanceled) {
-				return nil
-			}
 			return pErr
 		}
-		idx, _ := strconv.Atoi(chosen.Value)
-		blk := blocks[idx]
-		targetIDs = blk.SlotIDs
+		for _, s := range slots {
+			if s.IsBooked() {
+				continue
+			}
+			if s.BeginAt.Before(end) && s.EndAt.After(begin) {
+				targetIDs = append(targetIDs, s.ID)
+			}
+		}
+		if len(targetIDs) == 0 {
+			return &UserError{
+				Message: fmt.Sprintf("No free evaluation slots found between %s and %s.", begin.Local().Format("Mon 15:04"), end.Local().Format("15:04")),
+				Hint:    "Run 'intra slot list' to see your open slots, or 'intra slot close' interactively.",
+			}
+		}
 		label = fmt.Sprintf("%s %s - %s (%d slots)",
-			blk.BeginAt.Local().Format("Mon 02 Jan"),
-			blk.BeginAt.Local().Format("15:04"),
-			blk.EndAt.Local().Format("15:04"),
-			len(blk.SlotIDs),
+			begin.Local().Format("Mon 02 Jan"),
+			begin.Local().Format("15:04"),
+			end.Local().Format("15:04"),
+			len(targetIDs),
 		)
 	}
 
 	if !skipPrompt {
-		fmt.Fprintf(out, "Delete %s? [y/N]: ", label)
+		fmt.Fprintf(out, "Close %s? [y/N]: ", label)
 		line, _ := bufio.NewReader(in).ReadString('\n')
 		ans := strings.ToLower(strings.TrimSpace(line))
 		if ans != "y" && ans != "yes" {
@@ -370,23 +427,113 @@ func runSlotDelete(parentCtx context.Context, opts *rootOptions, idArg string, s
 		}
 	}
 
-	deleted := 0
+	closed := 0
 	for _, id := range targetIDs {
 		if err := client.DeleteSlot(ctx, id); err != nil {
 			return &UserError{
-				Message: fmt.Sprintf("Failed while deleting slot #%d (deleted %d of %d).", id, deleted, len(targetIDs)),
+				Message: fmt.Sprintf("Failed while closing slot #%d (closed %d of %d).", id, closed, len(targetIDs)),
 				Hint:    "Run 'intra slot list' to see your remaining slots.",
 				Cause:   err,
 			}
 		}
-		deleted++
+		closed++
 	}
 
-	fmt.Fprintf(out, "Deleted %d slot(s) (%s).\n", deleted, label)
+	fmt.Fprintf(out, "Closed %d slot(s) (%s).\n", closed, label)
 	return nil
 }
 
+func parseSlotArgs(args []string, fromFlag, toFlag, durFlag string, now time.Time) (time.Time, time.Time, error) {
+	return parseSlotArgsWithOptions(args, fromFlag, toFlag, durFlag, now, false)
+}
+
+func parseSlotArgsWithOptions(args []string, fromFlag, toFlag, durFlag string, now time.Time, allowPast bool) (time.Time, time.Time, error) {
+	hasFlags := strings.TrimSpace(fromFlag) != "" || strings.TrimSpace(toFlag) != "" || strings.TrimSpace(durFlag) != ""
+	if hasFlags {
+		if len(args) > 0 {
+			return time.Time{}, time.Time{}, &UserError{
+				Message: "Use either positional time arguments or --from/--to/--duration flags, not both.",
+				Hint:    "Examples: 'intra slot open 14:00-16:00'  or  'intra slot open --from 14:00 --duration 2h'",
+			}
+		}
+		return parseSlotTimeRangeWithOptions(fromFlag, toFlag, durFlag, now, allowPast)
+	}
+
+	var fromStr, toStr, durStr string
+	switch len(args) {
+	case 0:
+		return parseSlotTimeRangeWithOptions("", "", "", now, allowPast)
+	case 1:
+		a := strings.TrimSpace(args[0])
+		if isTimeRangeToken(a) {
+			fromStr, toStr = splitTimeRangeToken(a)
+		} else {
+			fromStr = a
+			durStr = "1h"
+		}
+	case 2:
+		a := strings.TrimSpace(args[0])
+		b := strings.TrimSpace(args[1])
+		if isDateKeywordOrDate(a) {
+			if isTimeRangeToken(b) {
+				left, right := splitTimeRangeToken(b)
+				fromStr = a + " " + left
+				toStr = right
+			} else {
+				fromStr = a + " " + b
+				durStr = "1h"
+			}
+		} else {
+			fromStr = a
+			if _, err := time.ParseDuration(b); err == nil {
+				durStr = b
+			} else {
+				toStr = b
+			}
+		}
+	case 3:
+		a := strings.TrimSpace(args[0])
+		b := strings.TrimSpace(args[1])
+		c := strings.TrimSpace(args[2])
+		fromStr = a + " " + b
+		if _, err := time.ParseDuration(c); err == nil {
+			durStr = c
+		} else {
+			toStr = c
+		}
+	default:
+		return time.Time{}, time.Time{}, &UserError{
+			Message: "Too many time arguments.",
+			Hint:    "Examples: 'intra slot open 14:00-16:00', 'intra slot open tomorrow 15:00 2h'",
+		}
+	}
+
+	return parseSlotTimeRangeWithOptions(fromStr, toStr, durStr, now, allowPast)
+}
+
+func isTimeRangeToken(s string) bool {
+	return strings.Count(s, "-") == 1 && !strings.HasPrefix(s, "-") && strings.Contains(s, ":")
+}
+
+func splitTimeRangeToken(s string) (string, string) {
+	left, right, _ := strings.Cut(s, "-")
+	return strings.TrimSpace(left), strings.TrimSpace(right)
+}
+
+func isDateKeywordOrDate(s string) bool {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	if lower == "today" || lower == "tomorrow" || lower == "tom" {
+		return true
+	}
+	_, err := time.Parse("2006-01-02", lower)
+	return err == nil
+}
+
 func parseSlotTimeRange(fromStr, toStr, durStr string, now time.Time) (time.Time, time.Time, error) {
+	return parseSlotTimeRangeWithOptions(fromStr, toStr, durStr, now, false)
+}
+
+func parseSlotTimeRangeWithOptions(fromStr, toStr, durStr string, now time.Time, allowPast bool) (time.Time, time.Time, error) {
 	fromStr = strings.TrimSpace(fromStr)
 	toStr = strings.TrimSpace(toStr)
 	durStr = strings.TrimSpace(durStr)
@@ -394,28 +541,33 @@ func parseSlotTimeRange(fromStr, toStr, durStr string, now time.Time) (time.Time
 	if fromStr == "" {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "Start time (--from) is required.",
-			Hint:    "Example: intra slot create --from 14:00 --duration 2h",
+			Hint:    "Examples: 'intra slot open 14:00-16:00'  or  'intra slot open --from 14:00 --duration 2h'",
 		}
 	}
 	if toStr != "" && durStr != "" {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "Use either --to or --duration, not both at the same time.",
-			Hint:    "Example: intra slot create --from 14:00 --to 16:00  or  --from 14:00 --duration 2h",
+			Hint:    "Example: intra slot open --from 14:00 --to 16:00  or  --from 14:00 --duration 2h",
 		}
 	}
 
-	begin, _, err := parseFlexibleLocalTime(fromStr, now, time.Time{})
+	begin, fromExplicitDate, err := parseFlexibleLocalTime(fromStr, now, time.Time{})
 	if err != nil {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: fmt.Sprintf("Could not understand start time %q.", fromStr),
-			Hint:    "Try formats like '14:00', 'tomorrow 15:30', or '2026-12-16 14:00'.",
+			Hint:    "Try formats like '14:00', '+1h', 'now', 'tomorrow 15:30', or '2026-12-16 14:00'.",
 			Cause:   err,
 		}
 	}
 
+	if !allowPast && !fromExplicitDate && begin.Before(now) {
+		begin = begin.AddDate(0, 0, 1)
+	}
+
 	var end time.Time
+	var toExplicitDate bool
 	if toStr != "" {
-		end, _, err = parseFlexibleLocalTime(toStr, now, begin)
+		end, toExplicitDate, err = parseFlexibleLocalTime(toStr, now, begin)
 		if err != nil {
 			return time.Time{}, time.Time{}, &UserError{
 				Message: fmt.Sprintf("Could not understand end time %q.", toStr),
@@ -438,18 +590,25 @@ func parseSlotTimeRange(fromStr, toStr, durStr string, now time.Time) (time.Time
 		end = begin.Add(dur)
 	}
 
+	if allowPast && !fromExplicitDate && end.Before(now) {
+		begin = begin.AddDate(0, 0, 1)
+		if !toExplicitDate {
+			end = end.AddDate(0, 0, 1)
+		}
+	}
+
 	if !end.After(begin) {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "End time must be after start time.",
 			Detail:  fmt.Sprintf("Start: %s, End: %s", begin.Format("2006-01-02 15:04"), end.Format("2006-01-02 15:04")),
-			Hint:    "Check your --from and --to values (or use --duration 1h).",
+			Hint:    "Check your start and end times (or use a duration like '14:00 2h').",
 		}
 	}
 	if !isQuarterHourAligned(begin) || !isQuarterHourAligned(end) {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "Evaluation slots must align to 15-minute boundaries (:00, :15, :30, :45).",
 			Detail:  fmt.Sprintf("Received %s - %s", begin.Format("15:04"), end.Format("15:04")),
-			Hint:    "Adjust --from / --to / --duration to multiples of 15 minutes (e.g. 14:00, 14:15, 14:30).",
+			Hint:    "Adjust times to multiples of 15 minutes (e.g. 14:00, 14:15, 14:30).",
 		}
 	}
 
@@ -458,14 +617,14 @@ func parseSlotTimeRange(fromStr, toStr, durStr string, now time.Time) (time.Time
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "Slot duration must be between 15 minutes and 24 hours.",
 			Detail:  fmt.Sprintf("Requested duration: %s", dur),
-			Hint:    "Split multi-day availability into separate 'intra slot create' commands.",
+			Hint:    "Split multi-day availability into separate 'intra slot open' commands.",
 		}
 	}
-	if begin.Before(now) {
+	if !allowPast && begin.Before(now) {
 		return time.Time{}, time.Time{}, &UserError{
 			Message: "Start time cannot be in the past.",
 			Detail:  fmt.Sprintf("Start time resolved to %s", begin.Format("Mon 02 Jan 15:04")),
-			Hint:    "Specify a future time, e.g. '--from \"tomorrow 14:00\"'.",
+			Hint:    "Specify a future time, e.g. 'intra slot open tomorrow 14:00-16:00' or '+1h 2h'.",
 		}
 	}
 
@@ -482,6 +641,16 @@ func parseFlexibleLocalTime(raw string, now, anchorDate time.Time) (time.Time, b
 		return time.Time{}, false, errors.New("empty time")
 	}
 
+	lower := strings.ToLower(s)
+	if lower == "now" {
+		return ceilQuarterHour(now.Add(time.Hour)), true, nil
+	}
+	if strings.HasPrefix(lower, "+") {
+		if dur, err := time.ParseDuration(strings.TrimSpace(lower[1:])); err == nil && dur > 0 {
+			return ceilQuarterHour(now.Add(dur)), true, nil
+		}
+	}
+
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t.In(loc), true, nil
 	}
@@ -491,15 +660,14 @@ func parseFlexibleLocalTime(raw string, now, anchorDate time.Time) (time.Time, b
 		}
 	}
 
-	lower := strings.ToLower(s)
 	fields := strings.Fields(lower)
-	if len(fields) == 2 && (fields[0] == "today" || fields[0] == "tomorrow") {
+	if len(fields) == 2 && (fields[0] == "today" || fields[0] == "tomorrow" || fields[0] == "tom") {
 		hm, err := time.ParseInLocation("15:04", fields[1], loc)
 		if err != nil {
 			return time.Time{}, false, err
 		}
 		base := now
-		if fields[0] == "tomorrow" {
+		if fields[0] == "tomorrow" || fields[0] == "tom" {
 			base = base.AddDate(0, 0, 1)
 		}
 		return time.Date(base.Year(), base.Month(), base.Day(), hm.Hour(), hm.Minute(), 0, 0, loc), true, nil
