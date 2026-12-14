@@ -43,4 +43,4 @@ Criado por **[Emre Akdik](https://github.com/emreakdik)** (`@emreakdik`).
 
 ## Licença
 
-A definir.
+Copyright (c) 2026 Emre Akdik — Todos os direitos reservados. O uso pessoal não comercial e o envio de Pull Requests para este repositório são permitidos; redistribuição, republicação sob outro nome e uso comercial são proibidos sem permissão por escrito. Consulte [LICENSE](../../LICENSE) para todos os detalhes.

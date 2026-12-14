@@ -1,0 +1,33 @@
+Copyright (c) 2026 Emre Akdik
+All rights reserved.
+
+Source-Available License (Personal Use & Contributions Only)
+
+1. Permitted Uses
+You are granted permission to:
+  a) View, clone, build, and run this software for personal, non-commercial use.
+  b) Fork this repository and modify the source code solely for personal,
+     non-commercial use or for submitting Pull Requests and contributions back
+     to the official repository (https://github.com/emreakdik/42-cli).
+
+2. Restrictions
+Without prior written permission from the copyright holder (Emre Akdik), you
+may NOT:
+  a) Redistribute, republish, repackage, or rebrand this software (in source or
+     compiled/binary form) as your own tool or under another name.
+  b) Sell, sublicense, rent, or use this software for any commercial purpose.
+  c) Remove or alter any copyright, attribution, or license notices.
+
+3. Contributions
+By submitting a Pull Request, patch, translation, or other contribution to
+https://github.com/emreakdik/42-cli, you agree that your contribution may be
+included in and distributed as part of this project by the copyright holder
+under these terms, and that you have the right to submit it.
+
+4. Disclaimer of Warranty
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

@@ -43,4 +43,4 @@ Katkılar, hata bildirimleri ve çeviriler her zaman memnuniyetle karşılanır.
 
 ## Lisans
 
-Belirlenecek.
+Copyright (c) 2026 Emre Akdik — Tüm hakları saklıdır. Kişisel, ticari olmayan kullanım ve bu repoya Pull Request ile katkı sağlamak serbesttir; yazılı izin olmadan yeniden dağıtım, başka adla yayınlama ve ticari kullanım yasaktır. Detaylar için [LICENSE](../../LICENSE) dosyasına bakın.
