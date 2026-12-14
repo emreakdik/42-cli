@@ -36,7 +36,26 @@ type User struct {
 
 // UserImage holds profile photo links.
 type UserImage struct {
-	Link string `json:"link"`
+	Link     string            `json:"link"`
+	Versions UserImageVersions `json:"versions"`
+}
+
+// UserImageVersions holds resized avatar variants returned by 42 Intra.
+type UserImageVersions struct {
+	Large  string `json:"large"`
+	Medium string `json:"medium"`
+	Small  string `json:"small"`
+	Micro  string `json:"micro"`
+}
+
+// PreferredAvatarURL returns the best small/medium avatar URL available.
+func (u UserImage) PreferredAvatarURL() string {
+	for _, candidate := range []string{u.Versions.Small, u.Versions.Medium, u.Link, u.Versions.Micro} {
+		if trimmed := strings.TrimSpace(candidate); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
 }
 
 // CursusUser holds a user's progress and skills within a cursus.

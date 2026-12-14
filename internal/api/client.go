@@ -142,6 +142,25 @@ func (c *Client) GetUser(ctx context.Context, loginOrID string) (*User, error) {
 	return &user, nil
 }
 
+// SearchUsers searches 42 students by login prefix, optionally scoped to campusID.
+func (c *Client) SearchUsers(ctx context.Context, query string, campusID int) ([]User, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil, errors.New("search query is required")
+	}
+	rangeVal := url.QueryEscape(q + "," + q + "z")
+	queryStr := fmt.Sprintf("range[login]=%s&sort=login&page[size]=20", rangeVal)
+	path := "/v2/users?" + queryStr
+	if campusID > 0 {
+		path = fmt.Sprintf("/v2/campus/%d/users?%s", campusID, queryStr)
+	}
+	var users []User
+	if err := c.getJSON(ctx, path, ttlProfile, &users); err != nil {
+		return nil, fmt.Errorf("search users %q: %w", q, err)
+	}
+	return users, nil
+}
+
 // GetUserCoalitions fetches a user's coalitions via GET /v2/users/:id/coalitions.
 func (c *Client) GetUserCoalitions(ctx context.Context, userID int) ([]Coalition, error) {
 	if userID <= 0 {

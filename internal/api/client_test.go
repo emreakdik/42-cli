@@ -379,3 +379,48 @@ func TestClientProjectEndpointsAndMutations(t *testing.T) {
 		t.Fatalf("UnregisterProject failed: %v", err)
 	}
 }
+
+func TestClientSearchUsers(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v2/users":
+			if got := r.URL.Query().Get("range[login]"); got != "yu,yuz" {
+				http.Error(w, "unexpected range: "+got, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]User{{ID: 1, Login: "yuakdik", DisplayName: "Yunus Emre Akdik"}})
+		case "/v2/campus/50/users":
+			if got := r.URL.Query().Get("range[login]"); got != "yu,yuz" {
+				http.Error(w, "unexpected campus range: "+got, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]User{{ID: 1, Login: "yuakdik", DisplayName: "Yunus Emre Akdik"}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	global, err := cl.SearchUsers(context.Background(), "YU", 0)
+	if err != nil {
+		t.Fatalf("global SearchUsers failed: %v", err)
+	}
+	if len(global) != 1 || global[0].Login != "yuakdik" {
+		t.Errorf("unexpected global search result: %+v", global)
+	}
+
+	campus, err := cl.SearchUsers(context.Background(), "yu", 50)
+	if err != nil {
+		t.Fatalf("campus SearchUsers failed: %v", err)
+	}
+	if len(campus) != 1 || campus[0].Login != "yuakdik" {
+		t.Errorf("unexpected campus search result: %+v", campus)
+	}
+}

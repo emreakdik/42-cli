@@ -142,6 +142,48 @@ func TestFilterUnstartedCursusProjectsSorting(t *testing.T) {
 	}
 }
 
+func TestFilterSubscriptableProjects(t *testing.T) {
+	campus50 := 50
+	campus99 := 99
+	cursus21 := 21
+	all := []api.Project{
+		{ID: 1, Name: "Exam Rank 02", Exam: true, Difficulty: 0},
+		{ID: 2, Name: "Libft", Difficulty: 462, ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}}},
+		{
+			ID: 3, Name: "AlCu", Difficulty: 0,
+			Parent:          &api.ProjectRef{ID: 999, Name: "Rushes"}, // unmet parent -> excluded
+			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}},
+		},
+		{
+			ID: 4, Name: "OtherCampusOnly", Difficulty: 500,
+			ProjectSessions: []api.ProjectSession{{CampusID: &campus99, CursusID: &cursus21, IsSubscriptable: true}},
+		},
+		{
+			ID: 5, Name: "Unsubscriptable", Difficulty: 600,
+			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: false}},
+		},
+		{
+			ID: 6, Name: "get_next_line", Difficulty: 882,
+			ProjectSessions: []api.ProjectSession{{CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true}},
+		},
+		{
+			ID: 7, Name: "minishell", Difficulty: 2814,
+			ProjectSessions: []api.ProjectSession{{CampusID: nil, CursusID: &cursus21, IsSubscriptable: true}},
+		},
+	}
+	enrolled := []api.ProjectUser{
+		{Project: api.ProjectRef{ID: 2, Name: "Libft"}},
+	}
+
+	got := filterSubscriptableProjects(all, enrolled, 50, 21, false)
+	if len(got) != 2 {
+		t.Fatalf("expected 2 subscriptable projects, got %d (%+v)", len(got), got)
+	}
+	if got[0].Name != "get_next_line" || got[1].Name != "minishell" {
+		t.Errorf("unexpected filtered projects: %+v", got)
+	}
+}
+
 func TestRenderProjectListAndInfoResponsive(t *testing.T) {
 	mark := 100
 	val := true

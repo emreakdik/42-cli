@@ -36,7 +36,7 @@ func newProjectCmd(opts *rootOptions) *cobra.Command {
 
 	cmd.AddCommand(
 		newProjectListCmd(opts),
-		newProjectAvailableCmd(opts),
+		newProjectNextCmd(opts),
 		newProjectInfoCmd(opts),
 		newProjectCloneCmd(opts),
 		newProjectRegisterCmd(opts),
@@ -65,28 +65,33 @@ func newProjectListCmd(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
-func newProjectAvailableCmd(opts *rootOptions) *cobra.Command {
-	var browse bool
+func newProjectNextCmd(opts *rootOptions) *cobra.Command {
+	var showAll bool
 
 	cmd := &cobra.Command{
-		Use:     "available",
-		Aliases: []string{"avail"},
+		Use:     "next",
+		Aliases: []string{"new", "avail", "available", "catalog"},
 		Short:   "List projects available to register or start next",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runProjectAvailable(cmd.Context(), opts, browse, cmd.OutOrStdout())
+			return runProjectNext(cmd.Context(), opts, showAll, cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&browse, "browse", false, "Browse all unstarted non-exam projects in your primary cursus")
+	cmd.Flags().BoolVar(&showAll, "all", false, "Include locked sub-projects and non-subscriptable cursus projects")
+	cmd.Flags().BoolVar(&showAll, "browse", false, "Alias for --all")
 	return cmd
 }
 
 func newProjectInfoCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "info <project>",
+		Use:   "info [project]",
 		Short: "Show project description, XP, objectives, and team repo",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectInfo(cmd.Context(), opts, args[0], cmd.OutOrStdout())
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			}
+			return runProjectInfo(cmd.Context(), opts, query, cmd.OutOrStdout())
 		},
 	}
 }
@@ -95,15 +100,19 @@ func newProjectCloneCmd(opts *rootOptions) *cobra.Command {
 	var printURL bool
 
 	cmd := &cobra.Command{
-		Use:   "clone <project> [dir]",
+		Use:   "clone [project] [dir]",
 		Short: "Clone your Vogsphere repository for a project",
-		Args:  cobra.RangeArgs(1, 2),
+		Args:  cobra.MaximumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			query := ""
 			targetDir := ""
+			if len(args) >= 1 {
+				query = args[0]
+			}
 			if len(args) == 2 {
 				targetDir = args[1]
 			}
-			return runProjectClone(cmd.Context(), opts, args[0], targetDir, printURL, cmd.OutOrStdout())
+			return runProjectClone(cmd.Context(), opts, query, targetDir, printURL, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVarP(&printURL, "print-url", "p", false, "Print the Vogsphere repository URL without cloning")
@@ -113,11 +122,15 @@ func newProjectCloneCmd(opts *rootOptions) *cobra.Command {
 func newProjectRegisterCmd(opts *rootOptions) *cobra.Command {
 	var openWeb bool
 	cmd := &cobra.Command{
-		Use:   "register <project>",
+		Use:   "register [project]",
 		Short: "Register for a 42 project",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectMutation(cmd.Context(), opts, args[0], "register", false, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			}
+			return runProjectMutation(cmd.Context(), opts, query, "register", false, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API registration is restricted")
@@ -128,11 +141,15 @@ func newProjectUnregisterCmd(opts *rootOptions) *cobra.Command {
 	var yes bool
 	var openWeb bool
 	cmd := &cobra.Command{
-		Use:   "unregister <project>",
+		Use:   "unregister [project]",
 		Short: "Unregister from an enrolled 42 project",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectMutation(cmd.Context(), opts, args[0], "unregister", yes, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			}
+			return runProjectMutation(cmd.Context(), opts, query, "unregister", yes, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
@@ -143,11 +160,15 @@ func newProjectUnregisterCmd(opts *rootOptions) *cobra.Command {
 func newProjectRetryCmd(opts *rootOptions) *cobra.Command {
 	var openWeb bool
 	cmd := &cobra.Command{
-		Use:   "retry <project>",
+		Use:   "retry [project]",
 		Short: "Retry a finished or failed 42 project",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectMutation(cmd.Context(), opts, args[0], "retry", true, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			}
+			return runProjectMutation(cmd.Context(), opts, query, "retry", true, openWeb, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API retry is restricted")
@@ -161,11 +182,15 @@ func newProjectSubjectCmd(opts *rootOptions) *cobra.Command {
 	var urlOnly bool
 
 	cmd := &cobra.Command{
-		Use:   "subject <project>",
+		Use:   "subject [project]",
 		Short: "Download or open a project subject PDF",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runProjectSubject(cmd.Context(), opts, args[0], lang, outputPath, noOpen, urlOnly, cmd.OutOrStdout())
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			}
+			return runProjectSubject(cmd.Context(), opts, query, lang, outputPath, noOpen, urlOnly, cmd.OutOrStdout())
 		},
 	}
 	cmd.Flags().StringVar(&lang, "lang", "en", "Preferred subject language code (e.g., en, fr)")
@@ -177,9 +202,9 @@ func newProjectSubjectCmd(opts *rootOptions) *cobra.Command {
 
 func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "open <project>",
+		Use:   "open [project]",
 		Short: "Open the project page on 42 Intra in your browser",
-		Args:  cobra.ExactArgs(1),
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
 			defer cancel()
@@ -191,7 +216,19 @@ func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			res, err := resolveProject(ctx, client, me, args[0])
+			query := ""
+			if len(args) == 1 {
+				query = args[0]
+			} else {
+				query, err = pickProjectForAction(ctx, client, me, "enrolled", "Select a project to open on Intra")
+				if err != nil {
+					if errors.Is(err, ErrPickerCanceled) {
+						return nil
+					}
+					return err
+				}
+			}
+			res, err := resolveProject(ctx, client, me, query)
 			if err != nil {
 				return err
 			}
@@ -232,7 +269,7 @@ func runProjectList(parentCtx context.Context, opts *rootOptions, statusFilter s
 	return nil
 }
 
-func runProjectAvailable(parentCtx context.Context, opts *rootOptions, browse bool, out io.Writer) error {
+func runProjectNext(parentCtx context.Context, opts *rootOptions, showAll bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 	defer cancel()
 
@@ -245,29 +282,9 @@ func runProjectAvailable(parentCtx context.Context, opts *rootOptions, browse bo
 		return err
 	}
 
-	var projects []api.Project
-	sourceLabel := "REGISTERABLE PROJECTS"
-	if !browse {
-		reg, regErr := client.GetRegisterableProjects(ctx, me.ID)
-		if regErr == nil && len(reg) > 0 {
-			projects = reg
-		}
-	}
-
-	if len(projects) == 0 {
-		cursusID := primaryCursusID(me)
-		if cursusID > 0 {
-			all, cErr := client.GetCursusProjects(ctx, cursusID)
-			if cErr != nil {
-				return cErr
-			}
-			projects = filterUnstartedCursusProjects(all, me.ProjectsUsers)
-			if browse {
-				sourceLabel = "CURSUS PROJECTS (UNSTARTED)"
-			} else {
-				sourceLabel = "UNSTARTED CURSUS PROJECTS"
-			}
-		}
+	projects, sourceLabel, err := fetchNextProjects(ctx, client, me, showAll)
+	if err != nil {
+		return err
 	}
 
 	if opts != nil && opts.jsonOut {
@@ -277,6 +294,39 @@ func runProjectAvailable(parentCtx context.Context, opts *rootOptions, browse bo
 	width := detectTerminalWidth(out)
 	fmt.Fprintln(out, renderAvailableList(projects, sourceLabel, width))
 	return nil
+}
+
+func fetchNextProjects(ctx context.Context, client *api.Client, me *api.User, showAll bool) ([]api.Project, string, error) {
+	if !showAll {
+		reg, regErr := client.GetRegisterableProjects(ctx, me.ID)
+		if regErr == nil && len(reg) > 0 {
+			return reg, "REGISTERABLE PROJECTS", nil
+		}
+	}
+
+	cursusID := primaryCursusID(me)
+	if cursusID == 0 {
+		return nil, "NEXT PROJECTS", nil
+	}
+	all, err := client.GetCursusProjects(ctx, cursusID)
+	if err != nil {
+		return nil, "", err
+	}
+	enrolled := me.ProjectsUsers
+	if full, uErr := client.GetUserProjectsUsers(ctx, me.ID); uErr == nil && len(full) > 0 {
+		enrolled = full
+	}
+	campusID := 0
+	if len(me.Campus) > 0 {
+		campusID = me.Campus[0].ID
+	}
+
+	filtered := filterSubscriptableProjects(all, enrolled, campusID, cursusID, showAll)
+	label := "NEXT SUBSCRIPTABLE PROJECTS"
+	if showAll {
+		label = "ALL UNSTARTED CURSUS PROJECTS"
+	}
+	return filtered, label, nil
 }
 
 func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, out io.Writer) error {
@@ -290,6 +340,16 @@ func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, 
 	me, err := client.GetMe(ctx)
 	if err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(query) == "" {
+		query, err = pickProjectForAction(ctx, client, me, "enrolled", "Select a project for info")
+		if err != nil {
+			if errors.Is(err, ErrPickerCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 
 	res, err := resolveProject(ctx, client, me, query)
@@ -346,6 +406,16 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 		return err
 	}
 
+	if strings.TrimSpace(query) == "" {
+		query, err = pickProjectForAction(ctx, client, me, "enrolled", "Select a project to clone")
+		if err != nil {
+			if errors.Is(err, ErrPickerCanceled) {
+				return nil
+			}
+			return err
+		}
+	}
+
 	res, err := resolveProject(ctx, client, me, query)
 	if err != nil {
 		return err
@@ -398,6 +468,29 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 	me, err := client.GetMe(ctx)
 	if err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(query) == "" {
+		mode := "enrolled"
+		title := "Select a project"
+		switch action {
+		case "register":
+			mode = "next"
+			title = "Select a project to register"
+		case "unregister":
+			mode = "active"
+			title = "Select an active project to unregister"
+		case "retry":
+			mode = "finished"
+			title = "Select a project to retry"
+		}
+		query, err = pickProjectForAction(ctx, client, me, mode, title)
+		if err != nil {
+			if errors.Is(err, ErrPickerCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 
 	res, err := resolveProject(ctx, client, me, query)
@@ -473,6 +566,16 @@ func runProjectSubject(parentCtx context.Context, opts *rootOptions, query, lang
 	me, err := client.GetMe(ctx)
 	if err != nil {
 		return err
+	}
+
+	if strings.TrimSpace(query) == "" {
+		query, err = pickProjectForAction(ctx, client, me, "enrolled", "Select a project for subject PDF")
+		if err != nil {
+			if errors.Is(err, ErrPickerCanceled) {
+				return nil
+			}
+			return err
+		}
 	}
 
 	res, err := resolveProject(ctx, client, me, query)
@@ -766,7 +869,65 @@ func filterProjectUsers(list []api.ProjectUser, primaryID int, allCursus bool, s
 	return out
 }
 
-func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.ProjectUser) []api.Project {
+func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User, mode, title string) (string, error) {
+	if !isInteractiveTTY() {
+		return "", errors.New("project argument is required in non-interactive mode")
+	}
+
+	var items []PickerItem
+	if mode == "next" {
+		projs, _, err := fetchNextProjects(ctx, client, me, false)
+		if err != nil {
+			return "", err
+		}
+		for _, p := range projs {
+			items = append(items, PickerItem{
+				Title:    p.Name,
+				Subtitle: p.Slug,
+				Badge:    fmt.Sprintf("%d XP", p.Difficulty),
+				Value:    strconv.Itoa(p.ID),
+			})
+		}
+	} else {
+		enrolled := me.ProjectsUsers
+		if full, err := client.GetUserProjectsUsers(ctx, me.ID); err == nil && len(full) > 0 {
+			enrolled = full
+		}
+		statusFilter := "all"
+		if mode == "active" {
+			statusFilter = "active"
+		} else if mode == "finished" {
+			statusFilter = "finished"
+		}
+		filtered := filterProjectUsers(enrolled, primaryCursusID(me), false, statusFilter)
+		if len(filtered) == 0 && mode == "finished" {
+			filtered = filterProjectUsers(enrolled, primaryCursusID(me), false, "all")
+		}
+		for _, pu := range filtered {
+			badge := humanStatus(pu.Status)
+			if pu.FinalMark != nil {
+				badge = fmt.Sprintf("%d/100", *pu.FinalMark)
+			}
+			items = append(items, PickerItem{
+				Title:    pu.Project.Name,
+				Subtitle: pu.Project.Slug,
+				Badge:    badge,
+				Value:    strconv.Itoa(pu.Project.ID),
+			})
+		}
+	}
+
+	if len(items) == 0 {
+		return "", fmt.Errorf("no %s projects available to select", mode)
+	}
+	chosen, err := runPicker(title, items)
+	if err != nil {
+		return "", err
+	}
+	return chosen.Value, nil
+}
+
+func filterSubscriptableProjects(cursusProjects []api.Project, enrolled []api.ProjectUser, campusID, cursusID int, includeAll bool) []api.Project {
 	seen := make(map[int]struct{}, len(enrolled))
 	for _, pu := range enrolled {
 		seen[pu.Project.ID] = struct{}{}
@@ -778,6 +939,16 @@ func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.
 		}
 		if _, ok := seen[p.ID]; ok {
 			continue
+		}
+		if !includeAll {
+			if p.Parent != nil {
+				if _, parentDone := seen[p.Parent.ID]; !parentDone {
+					continue
+				}
+			}
+			if !hasSubscriptableSession(p.ProjectSessions, campusID, cursusID) {
+				continue
+			}
 		}
 		out = append(out, p)
 	}
@@ -792,6 +963,24 @@ func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.
 		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
 	})
 	return out
+}
+
+func hasSubscriptableSession(sessions []api.ProjectSession, campusID, cursusID int) bool {
+	for _, s := range sessions {
+		if !s.IsSubscriptable {
+			continue
+		}
+		campusOK := s.CampusID == nil || campusID == 0 || *s.CampusID == campusID
+		cursusOK := s.CursusID == nil || cursusID == 0 || *s.CursusID == cursusID
+		if campusOK && cursusOK {
+			return true
+		}
+	}
+	return false
+}
+
+func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.ProjectUser) []api.Project {
+	return filterSubscriptableProjects(cursusProjects, enrolled, 0, 0, true)
 }
 
 func selectProjectSession(sessions []api.ProjectSession, campusID, cursusID int) *api.ProjectSession {

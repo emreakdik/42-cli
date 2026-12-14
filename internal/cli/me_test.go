@@ -3,6 +3,8 @@ package cli
 import (
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -115,7 +117,7 @@ func TestParseAndSumLogtime(t *testing.T) {
 func TestRenderProfileCardAndEvaluations(t *testing.T) {
 	user, coals, stats, evals, now := sampleProfileFixture()
 
-	out := renderProfileCard(user, coals, stats, evals, true, 72, now)
+	out := renderProfileCard(user, coals, stats, evals, "", true, 72, now)
 	for _, expect := range []string{
 		"Yunus Emre Akdik", "@yuakdik", "Ignatus",
 		"42cursus · Cadet · Kocaeli · Pool september 2026",
@@ -132,7 +134,7 @@ func TestRenderProfileCardAndEvaluations(t *testing.T) {
 	}
 
 	// Empty evaluations state when showEvals is true.
-	emptyOut := renderProfileCard(user, coals, stats, nil, true, 72, now)
+	emptyOut := renderProfileCard(user, coals, stats, nil, "", true, 72, now)
 	if !strings.Contains(emptyOut, "No upcoming evaluations") {
 		t.Errorf("expected empty evaluations message, got:\n%s", emptyOut)
 	}
@@ -141,15 +143,30 @@ func TestRenderProfileCardAndEvaluations(t *testing.T) {
 func TestRenderProfileCardResponsiveWidths(t *testing.T) {
 	user, coals, stats, evals, now := sampleProfileFixture()
 
+	img := image.NewRGBA(image.Rect(0, 0, 28, 28))
+	for y := 0; y < 28; y++ {
+		for x := 0; x < 28; x++ {
+			img.Set(x, y, color.RGBA{R: 120, G: 80, B: 200, A: 255})
+		}
+	}
+	avatarStr := renderHalfBlockAvatar(img, avatarCols, avatarRows)
+
 	widths := []int{44, 58, 72, 86}
 	for _, w := range widths {
 		t.Run(fmt.Sprintf("width_%d", w), func(t *testing.T) {
-			out := renderProfileCard(user, coals, stats, evals, true, w, now)
+			out := renderProfileCard(user, coals, stats, evals, avatarStr, true, w, now)
 			lines := strings.Split(out, "\n")
 			for idx, line := range lines {
 				if lw := lipgloss.Width(line); lw > w {
 					t.Errorf("width=%d line %d exceeds target width (%d > %d): %q", w, idx+1, lw, w, line)
 				}
+			}
+
+			if w == 44 && strings.Contains(out, "▀") {
+				t.Errorf("expected avatar to hide automatically at narrow width 44")
+			}
+			if w >= 58 && !strings.Contains(out, "▀") {
+				t.Errorf("expected avatar to appear at width %d", w)
 			}
 
 			// Verify LEVEL bar and suffix stay on a single line.
