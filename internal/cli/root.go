@@ -15,6 +15,7 @@ import (
 	"github.com/emreakdik/42-cli/internal/auth"
 	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/config"
+	"github.com/emreakdik/42-cli/internal/tui"
 	"github.com/emreakdik/42-cli/internal/version"
 )
 
@@ -53,6 +54,22 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return fmt.Errorf("unknown command %q for %q", args[0], cmd.CommandPath())
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if isInteractiveTTY() && (opts == nil || !opts.jsonOut) {
+				client, err := buildAPIClient(opts)
+				if err != nil {
+					return err
+				}
+				return tui.RunDashboard(cmd.Context(), client)
+			}
+			return cmd.Help()
+		},
 	}
 
 	cmd.PersistentFlags().BoolVar(&opts.noCache, "no-cache", false, "Bypass local response cache")
@@ -60,6 +77,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	cmd.PersistentFlags().BoolVar(&opts.debug, "debug", false, "Show technical details when an error occurs")
 
 	cmd.AddCommand(
+		newDashboardCmd(opts),
 		newAuthCmd(),
 		newMeCmd(opts),
 		newUserCmd(opts),
@@ -73,6 +91,28 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	)
 
 	return cmd
+}
+
+func newDashboardCmd(opts *rootOptions) *cobra.Command {
+	return &cobra.Command{
+		Use:     "dashboard",
+		Aliases: []string{"ui", "tui"},
+		Short:   "Launch the full-screen 42 Intra TUI dashboard",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !isInteractiveTTY() {
+				return &UserError{
+					Message: "The interactive dashboard requires a terminal (TTY).",
+					Hint:    "Run 'intra dashboard' in an interactive terminal, or use CLI commands such as 'intra me' and 'intra project list'.",
+				}
+			}
+			client, err := buildAPIClient(opts)
+			if err != nil {
+				return err
+			}
+			return tui.RunDashboard(cmd.Context(), client)
+		},
+	}
 }
 
 type storedTokenProvider struct {

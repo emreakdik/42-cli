@@ -444,3 +444,20 @@ func TestDiagnoseRegisterBlock(t *testing.T) {
 		}
 	})
 }
+
+func TestRootCommandUnknownSubcommand(t *testing.T) {
+	cmd := newRootCmd(&rootOptions{})
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs([]string{"unknowncmd"})
+
+	err := cmd.Execute()
+	if err == nil {
+		t.Fatal("expected error for unknown subcommand")
+	}
+	formatted := FormatError(err, false)
+	if !strings.Contains(formatted, `Unknown command "unknowncmd" for "intra"`) {
+		t.Errorf("unexpected formatted error for unknowncmd:\n%s", formatted)
+	}
+}
