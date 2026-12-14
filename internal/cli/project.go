@@ -136,7 +136,7 @@ func newProjectRegisterCmd(opts *rootOptions) *cobra.Command {
 			return runProjectMutation(cmd.Context(), opts, query, "register", false, openWeb, allRings, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API registration is restricted")
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if registration requires web confirmation")
 	cmd.Flags().BoolVar(&allRings, "all", false, "Allow picking projects outside your current Holy Graph ring")
 	return cmd
 }
@@ -157,7 +157,7 @@ func newProjectUnregisterCmd(opts *rootOptions) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVarP(&yes, "yes", "y", false, "Skip confirmation prompt")
-	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API unregistration is restricted")
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if unregistering requires web confirmation")
 	return cmd
 }
 
@@ -175,7 +175,7 @@ func newProjectRetryCmd(opts *rootOptions) *cobra.Command {
 			return runProjectMutation(cmd.Context(), opts, query, "retry", true, openWeb, false, cmd.InOrStdin(), cmd.OutOrStdout())
 		},
 	}
-	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if API retry is restricted")
+	cmd.Flags().BoolVar(&openWeb, "open", false, "Open the Intra project page in your browser if retry requires web confirmation")
 	return cmd
 }
 
@@ -565,9 +565,45 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 
 	switch action {
 	case "register":
+		if res.ProjectUser != nil {
+			if res.ProjectUser.Status == "finished" && res.ProjectUser.Validated != nil && *res.ProjectUser.Validated {
+				return &UserError{
+					Message: fmt.Sprintf("You have already completed %s.", res.Name),
+					Hint:    fmt.Sprintf("If you want to redo it, run 'intra project retry %s'.", res.Slug),
+				}
+			}
+			if res.ProjectUser.Status == "finished" {
+				return &UserError{
+					Message: fmt.Sprintf("You already have a finished attempt for %s.", res.Name),
+					Hint:    fmt.Sprintf("Run 'intra project retry %s' to try again.", res.Slug),
+				}
+			}
+			return &UserError{
+				Message: fmt.Sprintf("You are already registered for %s.", res.Name),
+				Detail:  fmt.Sprintf("Current status: %s", humanStatus(res.ProjectUser.Status)),
+				Hint:    fmt.Sprintf("Run 'intra project info %s' or 'intra project clone %s'.", res.Slug, res.Slug),
+			}
+		}
 		pu, err := client.RegisterProject(ctx, res.ID, me.ID)
 		if err != nil {
-			return handleMutationError("register", res.Name, intraURL, openWeb, out, err)
+			var apiErr *api.APIError
+			if errors.As(err, &apiErr) && (apiErr.StatusCode == http.StatusForbidden || apiErr.StatusCode == http.StatusUnprocessableEntity) {
+				if apiErr.StatusCode == http.StatusForbidden && openWeb {
+					return openIntraMutationPage(res.Name, intraURL, out)
+				}
+				proj, _ := client.GetProject(ctx, strconv.Itoa(res.ID))
+				quests, _ := client.GetUserQuestsUsers(ctx, me.ID)
+				var coord []float64
+				if proj != nil {
+					if sid := globalSessionID(*proj); sid > 0 {
+						if pdata, pErr := client.GetProjectDataBySessions(ctx, []int{sid}); pErr == nil && len(pdata) > 0 {
+							coord = pdata[0].Coordinates
+						}
+					}
+				}
+				return diagnoseRegisterBlock(proj, me, quests, coord, apiErr.Message, res.Name, res.Slug, intraURL, err)
+			}
+			return handleMutationError("register", res.Name, res.Slug, intraURL, openWeb, out, err)
 		}
 		fmt.Fprintf(out, "Registered for %s (status: %s)\n", res.Name, pu.Status)
 		return nil
@@ -589,14 +625,27 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 			}
 		}
 		if err := client.UnregisterProject(ctx, res.ProjectUser.ID, me.ID); err != nil {
-			return handleMutationError("unregister", res.Name, intraURL, openWeb, out, err)
+			return handleMutationError("unregister", res.Name, res.Slug, intraURL, openWeb, out, err)
 		}
 		fmt.Fprintf(out, "Unregistered from %s.\n", res.Name)
 		return nil
 
 	case "retry":
+		if res.ProjectUser == nil {
+			return &UserError{
+				Message: fmt.Sprintf("You haven't started %s yet.", res.Name),
+				Hint:    fmt.Sprintf("Run 'intra project register %s' to register first.", res.Slug),
+			}
+		}
+		if res.ProjectUser.Status != "finished" {
+			return &UserError{
+				Message: fmt.Sprintf("%s is still active and cannot be retried yet.", res.Name),
+				Detail:  fmt.Sprintf("Current status: %s", humanStatus(res.ProjectUser.Status)),
+				Hint:    "Finish or unregister from your current attempt first.",
+			}
+		}
 		if err := client.RetryProject(ctx, res.ID, me.ID); err != nil {
-			return handleMutationError("retry", res.Name, intraURL, openWeb, out, err)
+			return handleMutationError("retry", res.Name, res.Slug, intraURL, openWeb, out, err)
 		}
 		fmt.Fprintf(out, "Triggered retry for %s.\n", res.Name)
 		return nil
@@ -606,55 +655,167 @@ func runProjectMutation(parentCtx context.Context, opts *rootOptions, query, act
 	}
 }
 
-func handleMutationError(action, name, intraURL string, openWeb bool, out io.Writer, err error) error {
+func openIntraMutationPage(name, intraURL string, out io.Writer) error {
+	fmt.Fprintf(out, "Opening %s on 42 Intra: %s\n", name, intraURL)
+	if bErr := auth.OpenBrowser(intraURL); bErr != nil {
+		return &UserError{
+			Message: fmt.Sprintf("Could not open %s in your browser.", name),
+			Detail:  fmt.Sprintf("Intra page: %s", intraURL),
+			Hint:    "Open the link manually in your browser.",
+			Cause:   bErr,
+		}
+	}
+	return nil
+}
+
+func diagnoseRegisterBlock(
+	proj *api.Project,
+	me *api.User,
+	quests []api.QuestUser,
+	coord []float64,
+	rawReason, name, slug, intraURL string,
+	cause error,
+) *UserError {
+	if proj != nil && proj.Exam {
+		return &UserError{
+			Message: fmt.Sprintf("%s is an exam and cannot be registered as a project.", name),
+			Hint:    "Register for exams from the Intra events/exams page.",
+			Cause:   cause,
+		}
+	}
+
+	cursusID := primaryCursusID(me)
+	campusID := 0
+	campusName := ""
+	if me != nil && len(me.Campus) > 0 {
+		campusID = me.Campus[0].ID
+		campusName = me.Campus[0].Name
+	}
+
+	if proj != nil && campusID > 0 && !hasStrictCampusSession(proj.ProjectSessions, campusID, cursusID) {
+		msg := fmt.Sprintf("%s is not available at your campus.", name)
+		if campusName != "" {
+			msg = fmt.Sprintf("%s is not available at your campus (%s).", name, campusName)
+		}
+		return &UserError{
+			Message: msg,
+			Hint:    "Run 'intra project next' to see projects offered at your campus.",
+			Cause:   cause,
+		}
+	}
+
+	currentRing, is42Next := userCurrentRing(quests)
+	if proj != nil {
+		base := normalizeProjectKey(stripProjectPrefix(proj.Slug))
+		coordRing := ringFromCoordinates(coord)
+
+		if is42Next {
+			if _, inNext := nextTrackRing(base); !inNext && coordRing >= 0 && coordRing <= 6 {
+				return &UserError{
+					Message: fmt.Sprintf("%s is not part of your current curriculum track (42next).", name),
+					Hint:    "Run 'intra project next' to see projects in your curriculum.",
+					Cause:   cause,
+				}
+			}
+		} else if is42NextOnlyProject(proj.Slug, base) && coordRing == ringUnknown {
+			return &UserError{
+				Message: fmt.Sprintf("%s belongs to the 42next curriculum track and is not available in your track.", name),
+				Hint:    "Run 'intra project next' to see projects in your curriculum.",
+				Cause:   cause,
+			}
+		}
+
+		projRing := coordRing
+		if is42Next {
+			if r, ok := nextTrackRing(base); ok {
+				projRing = r
+			}
+		}
+
+		if currentRing != ringUnknown && projRing != ringUnknown && currentRing != ringOuter && (projRing == ringOuter || projRing > currentRing) {
+			return &UserError{
+				Message: fmt.Sprintf("You cannot register for %s yet — it is in %s, and you are currently in %s.", name, formatRingLabel(projRing), formatRingLabel(currentRing)),
+				Hint:    fmt.Sprintf("Complete your %s projects to unlock %s, or run 'intra project next' to see what you can start now.", formatRingLabel(currentRing), formatRingLabel(projRing)),
+				Cause:   cause,
+			}
+		}
+
+		if proj.Parent != nil {
+			parentEnrolled := false
+			if me != nil {
+				for _, pu := range me.ProjectsUsers {
+					if pu.Project.ID == proj.Parent.ID {
+						parentEnrolled = true
+						break
+					}
+				}
+			}
+			if !parentEnrolled {
+				return &UserError{
+					Message: fmt.Sprintf("You need to complete %s before registering for %s.", proj.Parent.Name, name),
+					Hint:    fmt.Sprintf("Run 'intra project info %s' to check the prerequisite project.", proj.Parent.Slug),
+					Cause:   cause,
+				}
+			}
+		}
+	}
+
+	cleaned := cleanAPIMessage(rawReason)
+	if cleaned != "" && !strings.EqualFold(cleaned, "You are not authorized to access this page") {
+		return &UserError{
+			Message: fmt.Sprintf("Could not register for %s.", name),
+			Detail:  cleaned,
+			Hint:    fmt.Sprintf("Check project requirements on Intra ('intra project open %s').", slug),
+			Cause:   cause,
+		}
+	}
+
+	return &UserError{
+		Message: fmt.Sprintf("You are not eligible to register for %s right now.", name),
+		Detail:  fmt.Sprintf("Intra page: %s", intraURL),
+		Hint:    fmt.Sprintf("You may be missing prerequisites or need to complete registration on Intra ('intra project open %s' or re-run with --open).", slug),
+		Cause:   cause,
+	}
+}
+
+func handleMutationError(action, name, slug, intraURL string, openWeb bool, out io.Writer, err error) error {
 	var apiErr *api.APIError
 	if !errors.As(err, &apiErr) {
 		return err
 	}
 
 	switch apiErr.StatusCode {
-	case http.StatusForbidden:
-		if openWeb {
-			fmt.Fprintf(out, "Opening %s on 42 Intra: %s\n", name, intraURL)
-			if bErr := auth.OpenBrowser(intraURL); bErr != nil {
-				return &UserError{
-					Message: fmt.Sprintf("Could not open %s in your browser.", name),
-					Detail:  fmt.Sprintf("Intra page: %s", intraURL),
-					Hint:    "Open the link manually in your browser.",
-					Cause:   bErr,
-				}
-			}
-			return nil
+	case http.StatusForbidden, http.StatusUnprocessableEntity:
+		if apiErr.StatusCode == http.StatusForbidden && openWeb {
+			return openIntraMutationPage(name, intraURL, out)
 		}
-		return &UserError{
-			Message: fmt.Sprintf("42 Intra does not allow API %s for %s.", action, name),
-			Detail:  fmt.Sprintf("Intra page: %s", intraURL),
-			Hint:    fmt.Sprintf("Re-run with '--open' or run 'intra project open %s' to complete it on Intra.", name),
-			Cause:   err,
-		}
-
-	case http.StatusUnprocessableEntity:
 		detail := cleanAPIMessage(apiErr.Message)
+		if strings.EqualFold(detail, "You are not authorized to access this page") {
+			detail = ""
+		}
 		switch action {
-		case "register":
-			return &UserError{
-				Message: fmt.Sprintf("Could not register for %s.", name),
-				Detail:  detail,
-				Hint:    "You may already be registered, missing prerequisites, or outside your current Holy Graph ring.",
-				Cause:   err,
-			}
 		case "unregister":
 			return &UserError{
-				Message: fmt.Sprintf("Could not unregister from %s.", name),
+				Message: fmt.Sprintf("You cannot unregister from %s right now.", name),
 				Detail:  detail,
-				Hint:    "Projects that already started evaluation or have finalized teams may need to be managed on Intra.",
+				Hint:    fmt.Sprintf("Once a team is locked or evaluation has started, unregistration may be blocked. Check 'intra project open %s'.", slug),
 				Cause:   err,
 			}
 		case "retry":
 			return &UserError{
-				Message: fmt.Sprintf("Could not trigger retry for %s.", name),
+				Message: fmt.Sprintf("You cannot retry %s right now.", name),
 				Detail:  detail,
-				Hint:    "Ensure the project is finished and eligible for retry, or check its Intra page.",
+				Hint:    fmt.Sprintf("This project may not be eligible for retry yet. Check it on Intra ('intra project open %s').", slug),
+				Cause:   err,
+			}
+		default:
+			if detail == "" {
+				detail = fmt.Sprintf("Intra page: %s", intraURL)
+			}
+			return &UserError{
+				Message: fmt.Sprintf("You are not eligible to register for %s right now.", name),
+				Detail:  detail,
+				Hint:    fmt.Sprintf("You may be missing prerequisites or need to complete registration on Intra ('intra project open %s' or re-run with --open).", slug),
 				Cause:   err,
 			}
 		}
@@ -1025,11 +1186,13 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 	}
 
 	var items []PickerItem
+	currentRing := ringUnknown
 	if mode == "next" || mode == "next_all" {
 		res, err := fetchNextProjectsGrouped(ctx, client, me, false)
 		if err != nil {
 			return "", err
 		}
+		currentRing = res.CurrentRing
 		candidates, dynamicTitle := selectRegisterPickerCandidates(res, mode == "next_all")
 		title = dynamicTitle
 		for _, rp := range candidates {
@@ -1074,8 +1237,9 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 		switch mode {
 		case "next":
 			return "", &UserError{
-				Message: "No registerable projects found in your current Holy Graph ring.",
-				Hint:    "Run 'intra project register --all' to pick from other campus projects, or 'intra project next' to browse.",
+				Message: fmt.Sprintf("No projects available to register in your current ring (%s).", formatRingLabel(currentRing)),
+				Detail:  "You have already enrolled in or completed all available projects in this ring.",
+				Hint:    "Complete your current ring to unlock the next one, or run 'intra project next' to preview upcoming projects.",
 			}
 		case "next_all":
 			return "", &UserError{
@@ -1118,9 +1282,6 @@ func selectRegisterPickerCandidates(res *nextProjectsResult, includeAll bool) ([
 	}
 	if len(res.CurrentRingProjects) > 0 {
 		return res.CurrentRingProjects, fmt.Sprintf("Select a project to register (%s)", formatRingTitle(res.CurrentRing))
-	}
-	if len(res.OtherCampusProjects) > 0 {
-		return res.OtherCampusProjects, fmt.Sprintf("%s complete/active — other campus projects", formatRingTitle(res.CurrentRing))
 	}
 	return nil, fmt.Sprintf("Select a project to register (%s)", formatRingTitle(res.CurrentRing))
 }
@@ -1424,6 +1585,17 @@ func formatRingTitle(ring int) string {
 		return "OUTER CIRCLE"
 	default:
 		return fmt.Sprintf("RANK %02d", ring)
+	}
+}
+
+func formatRingLabel(ring int) string {
+	switch ring {
+	case ringUnknown:
+		return "Current Ring"
+	case ringOuter:
+		return "Outer Circle"
+	default:
+		return fmt.Sprintf("Rank %02d", ring)
 	}
 }
 

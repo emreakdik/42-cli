@@ -292,14 +292,14 @@ func TestSelectRegisterPickerCandidates(t *testing.T) {
 		t.Errorf("unexpected current-ring selection: got=%+v title=%q", got1, title1)
 	}
 
-	// 2. Current ring empty -> falls back to other campus projects so picker opens.
-	got2, title2 := selectRegisterPickerCandidates(&nextProjectsResult{
+	// 2. Current ring empty -> stays empty (no fallback to locked other rings).
+	got2, _ := selectRegisterPickerCandidates(&nextProjectsResult{
 		CurrentRing:         1,
 		CurrentRingProjects: nil,
 		OtherCampusProjects: others,
 	}, false)
-	if len(got2) != 1 || got2[0].Project.Name != "Born2beroot" || !strings.Contains(title2, "other campus projects") {
-		t.Errorf("unexpected fallback selection: got=%+v title=%q", got2, title2)
+	if len(got2) != 0 {
+		t.Errorf("expected empty selection when current ring is empty and includeAll is false, got=%+v", got2)
 	}
 
 	// 3. includeAll == true -> returns combined list.

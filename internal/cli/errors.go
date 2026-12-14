@@ -137,52 +137,52 @@ func classifyAPIError(apiErr *api.APIError) (msg, detail, hint string) {
 
 	switch {
 	case apiErr.StatusCode == http.StatusUnauthorized:
-		return "Your 42 Intra session has expired or is invalid.",
+		return "Your 42 Intra session has expired.",
 			"",
 			"Run 'intra auth login' to sign in again."
 
 	case apiErr.StatusCode == http.StatusForbidden:
 		if len(apiErr.MissingScopes) > 0 {
-			return fmt.Sprintf("Your 42 Intra token is missing required permissions (%s).", strings.Join(apiErr.MissingScopes, ", ")),
+			return fmt.Sprintf("Your login session is missing required permissions (%s).", strings.Join(apiErr.MissingScopes, ", ")),
 				"",
-				"Run 'intra auth login' and authorize all requested scopes."
+				"Run 'intra auth login' and approve the requested permissions."
 		}
 		if strings.EqualFold(cleaned, "You are not authorized to access this page") {
 			cleaned = ""
 		}
-		return "42 Intra denied access to this action.",
+		return "You don't have access to this project or action on 42 Intra.",
 			cleaned,
-			"This action may require prerequisites, a different Holy Graph ring, or must be done on the Intra web page."
+			"You may be missing prerequisites, not in the required Holy Graph ring, or need to complete it on the Intra web page."
 
 	case apiErr.StatusCode == http.StatusNotFound:
-		return "The requested item was not found on 42 Intra.",
+		return "Could not find that item on 42 Intra.",
 			"",
-			"Double-check the spelling, login, or project slug and try again."
+			"Check the spelling, login, or project name and try again."
 
 	case apiErr.StatusCode == http.StatusUnprocessableEntity:
-		return "42 Intra rejected this request.",
+		return "42 Intra could not complete this action.",
 			cleaned,
-			"You may already be registered, missing prerequisites, or outside your current ring."
+			"Check whether you are already registered, meet the prerequisites, or are in the required Holy Graph ring."
 
 	case apiErr.StatusCode == http.StatusTooManyRequests:
-		return "42 Intra API rate limit reached.",
+		return "Too many requests to 42 Intra in a short time.",
 			"",
 			"Wait a few seconds and try again."
 
 	case apiErr.StatusCode == http.StatusBadRequest:
-		return "42 Intra did not accept the request parameters.",
+		return "42 Intra could not process this request.",
 			cleaned,
 			"Check the command arguments or run with --help."
 
 	case apiErr.StatusCode >= 500:
-		return fmt.Sprintf("42 Intra servers are temporarily unavailable (HTTP %d).", apiErr.StatusCode),
+		return "42 Intra is temporarily unavailable.",
 			"",
 			"Wait a moment and try again."
 
 	default:
-		return fmt.Sprintf("42 Intra returned an unexpected error (HTTP %d).", apiErr.StatusCode),
+		return "42 Intra returned an unexpected error.",
 			cleaned,
-			"Re-run with --debug to inspect the full API response."
+			"Re-run with --debug for technical details."
 	}
 }
 
