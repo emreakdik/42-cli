@@ -280,6 +280,12 @@ func TestClientProjectEndpointsAndMutations(t *testing.T) {
 			})
 		case r.Method == http.MethodGet && r.URL.Path == "/v2/users/42/projects_users/registration":
 			_ = json.NewEncoder(w).Encode([]Project{{ID: 1314, Name: "Libft", Slug: "42cursus-libft"}})
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/cursus/21/projects":
+			if r.URL.Query().Get("sort") != "" {
+				http.Error(w, `{"error":"Bad Request","message":"The difficulty field is not sortable"}`, http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]Project{{ID: 1327, Name: "get_next_line", Slug: "42cursus-get_next_line", Difficulty: 882}})
 		case r.Method == http.MethodGet && r.URL.Path == "/v2/projects/1316/attachments":
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"error":"Access Denied","message":"You are not authorized to access this page."}`))
@@ -340,6 +346,14 @@ func TestClientProjectEndpointsAndMutations(t *testing.T) {
 	}
 	if len(regs) != 1 || regs[0].Slug != "42cursus-libft" {
 		t.Errorf("unexpected registerable projects: %+v", regs)
+	}
+
+	cursusProjs, err := cl.GetCursusProjects(ctx, 21)
+	if err != nil {
+		t.Fatalf("GetCursusProjects failed: %v", err)
+	}
+	if len(cursusProjs) != 1 || cursusProjs[0].Slug != "42cursus-get_next_line" {
+		t.Errorf("unexpected cursus projects: %+v", cursusProjs)
 	}
 
 	// Verify 403 on attachments returns typed *APIError.

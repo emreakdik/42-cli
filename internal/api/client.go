@@ -26,6 +26,7 @@ const (
 	defaultRateBurst   = 2
 	maxRateRetries     = 2
 	maxRetryAfterDelay = 10 * time.Second
+	maxResponseBytes   = 32 << 20 // 32 MB safety cap for large paginated lists
 
 	ttlProfile        = 2 * time.Minute
 	ttlCoalitions     = 10 * time.Minute
@@ -243,13 +244,13 @@ func (c *Client) GetRegisterableProjects(ctx context.Context, userID int) ([]Pro
 	return projects, nil
 }
 
-// GetCursusProjects fetches up to 100 projects in a cursus sorted by difficulty.
+// GetCursusProjects fetches up to 100 projects in a cursus.
 func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project, error) {
 	if cursusID <= 0 {
 		return nil, errors.New("cursus id must be positive")
 	}
 	var projects []Project
-	path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=100&sort=difficulty", cursusID)
+	path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=100", cursusID)
 	if err := c.getJSON(ctx, path, ttlCursusProjects, &projects); err != nil {
 		return nil, fmt.Errorf("get projects for cursus %d: %w", cursusID, err)
 	}
@@ -418,10 +419,13 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			return nil, fmt.Errorf("execute %s %s: %w", method, path, err)
 		}
 
-		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		_ = resp.Body.Close()
 		if readErr != nil {
 			return nil, fmt.Errorf("read response %s %s: %w", method, path, readErr)
+		}
+		if len(respBody) > maxResponseBytes {
+			return nil, fmt.Errorf("response for %s %s exceeded %d bytes", method, path, maxResponseBytes)
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {

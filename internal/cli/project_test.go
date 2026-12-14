@@ -117,6 +117,31 @@ func TestSelectProjectSession(t *testing.T) {
 	}
 }
 
+func TestFilterUnstartedCursusProjectsSorting(t *testing.T) {
+	all := []api.Project{
+		{ID: 1, Name: "Exam Rank 02", Exam: true, Difficulty: 0},
+		{ID: 2, Name: "Libft", Difficulty: 462},
+		{ID: 3, Name: "Born2beroot", Difficulty: 577},
+		{ID: 4, Name: "ZeroXP", Difficulty: 0},
+		{ID: 5, Name: "get_next_line", Difficulty: 882},
+		{ID: 6, Name: "AnotherZero", Difficulty: 0},
+	}
+	enrolled := []api.ProjectUser{
+		{Project: api.ProjectRef{ID: 2, Name: "Libft"}},
+	}
+
+	got := filterUnstartedCursusProjects(all, enrolled)
+	if len(got) != 4 {
+		t.Fatalf("expected 4 unstarted non-exam projects, got %d", len(got))
+	}
+	wantOrder := []string{"Born2beroot", "get_next_line", "AnotherZero", "ZeroXP"}
+	for i, want := range wantOrder {
+		if got[i].Name != want {
+			t.Errorf("index %d: got %q, want %q", i, got[i].Name, want)
+		}
+	}
+}
+
 func TestRenderProjectListAndInfoResponsive(t *testing.T) {
 	mark := 100
 	val := true

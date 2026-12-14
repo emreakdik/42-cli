@@ -609,11 +609,21 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 		}
 	}
 
-	proj, err := client.GetProject(ctx, q)
-	if err != nil {
-		return nil, fmt.Errorf("could not resolve project %q: %w", q, err)
+	candidates := []string{q}
+	lowerQ := strings.ToLower(q)
+	if !strings.HasPrefix(lowerQ, "42cursus-") && !strings.HasPrefix(lowerQ, "42next-") {
+		candidates = []string{"42next-" + lowerQ, "42cursus-" + lowerQ, q}
 	}
-	return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
+
+	var lastErr error
+	for _, candidate := range candidates {
+		proj, err := client.GetProject(ctx, candidate)
+		if err == nil {
+			return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("could not resolve project %q: %w", q, lastErr)
 }
 
 func matchProjectUser(list []api.ProjectUser, query string, primaryCursus int) *api.ProjectUser {
@@ -771,6 +781,16 @@ func filterUnstartedCursusProjects(cursusProjects []api.Project, enrolled []api.
 		}
 		out = append(out, p)
 	}
+	sort.SliceStable(out, func(i, j int) bool {
+		di, dj := out[i].Difficulty, out[j].Difficulty
+		if (di <= 0) != (dj <= 0) {
+			return di > 0
+		}
+		if di != dj {
+			return di < dj
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
 	return out
 }
 
