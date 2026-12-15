@@ -18,7 +18,21 @@
 
 ## Installation (No `sudo` Required)
 
-### From Source (Recommended)
+### Prebuilt Binary Installer (Recommended for 42 Clusters)
+
+No Go toolchain or `sudo` required — downloads a small (~10 MB) static binary for Linux/macOS (`amd64`/`arm64`) with SHA256 verification and installs it to `~/.local/bin/intra`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
+```
+
+Ensure `~/.local/bin` is in your `PATH` (for `~/.zshrc` or `~/.bashrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### From Source
 
 ```bash
 git clone https://github.com/emreakdik/42-cli.git
@@ -26,7 +40,7 @@ cd 42-cli
 make install
 ```
 
-This compiles a static binary and installs it to `~/.local/bin/intra` (override with `INSTALL_DIR=/custom/path make install`).
+This compiles a static binary and installs it to `~/.local/bin/intra` (override with `INSTALL_DIR=/custom/path make install`). If Go is not installed on your machine, `make install` automatically falls back to downloading the prebuilt release binary.
 
 ### With Go
 
@@ -34,19 +48,7 @@ This compiles a static binary and installs it to `~/.local/bin/intra` (override 
 go install github.com/emreakdik/42-cli/cmd/intra@latest
 ```
 
-Ensure `~/.local/bin` (or `$(go env GOPATH)/bin`) is in your `PATH` (for `~/.zshrc` or `~/.bashrc`):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### Release Binary Installer (Tagged Releases)
-
-Once tagged releases are published, you can also install prebuilt Linux/macOS (`amd64`/`arm64`) binaries with SHA256 verification:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
-```
+Make sure `$(go env GOPATH)/bin` is in your `PATH`.
 
 ## Quick Start (42 Intra OAuth2 Setup)
 

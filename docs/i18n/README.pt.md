@@ -16,7 +16,21 @@
 
 ## Instalação (sem `sudo`)
 
-### A partir do código-fonte (Recomendado)
+### Instalador de binário pré-compilado (Recomendado para clusters 42)
+
+Não requer Go nem `sudo` — baixa um binário estático compacto (~10 MB) para Linux/macOS (`amd64`/`arm64`) com verificação SHA256 e instala em `~/.local/bin/intra`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
+```
+
+Garanta que `~/.local/bin` esteja no seu `PATH` (`~/.zshrc` ou `~/.bashrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### A partir do código-fonte
 
 ```bash
 git clone https://github.com/emreakdik/42-cli.git
@@ -24,7 +38,7 @@ cd 42-cli
 make install
 ```
 
-Isso compila um binário estático e instala em `~/.local/bin/intra` (personalizável com `INSTALL_DIR=/outro/caminho make install`).
+Isso compila um binário estático e instala em `~/.local/bin/intra` (personalizável com `INSTALL_DIR=/outro/caminho make install`). Se o Go não estiver instalado na máquina, `make install` baixa automaticamente o binário pré-compilado.
 
 ### Com Go
 
@@ -32,19 +46,7 @@ Isso compila um binário estático e instala em `~/.local/bin/intra` (personaliz
 go install github.com/emreakdik/42-cli/cmd/intra@latest
 ```
 
-Garanta que `~/.local/bin` (ou `$(go env GOPATH)/bin`) esteja no seu `PATH` (`~/.zshrc` ou `~/.bashrc`):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### Instalador de binários (Releases com tags)
-
-Quando releases com tags forem publicadas, você também poderá instalar binários pré-compilados Linux/macOS (`amd64`/`arm64`) com verificação SHA256:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
-```
+Garanta que `$(go env GOPATH)/bin` esteja no seu `PATH`.
 
 ## Início rápido (Configuração OAuth2 da Intra 42)
 

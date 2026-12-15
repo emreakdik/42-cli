@@ -86,8 +86,12 @@ main() {
   trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
   log "Downloading ${archive} (${os}/${arch})..."
-  dl "${base_url}/${archive}" "${tmpdir}/${archive}"
-  dl "${base_url}/checksums.txt" "${tmpdir}/checksums.txt"
+  if ! dl "${base_url}/${archive}" "${tmpdir}/${archive}"; then
+    err "failed to download ${base_url}/${archive} (version: ${VERSION})"
+  fi
+  if ! dl "${base_url}/checksums.txt" "${tmpdir}/checksums.txt"; then
+    err "failed to download ${base_url}/checksums.txt (version: ${VERSION})"
+  fi
 
   log "Verifying SHA256 checksum..."
   verify_sha256 "${tmpdir}/${archive}" "${tmpdir}/checksums.txt"
@@ -96,7 +100,12 @@ main() {
   [ -f "${tmpdir}/${BINARY}" ] || err "binary '${BINARY}' not found inside archive"
 
   mkdir -p "$INSTALL_DIR"
-  install -m 755 "${tmpdir}/${BINARY}" "${INSTALL_DIR}/${BINARY}"
+  if command -v install >/dev/null 2>&1; then
+    install -m 755 "${tmpdir}/${BINARY}" "${INSTALL_DIR}/${BINARY}"
+  else
+    cp "${tmpdir}/${BINARY}" "${INSTALL_DIR}/${BINARY}"
+    chmod 755 "${tmpdir}/${BINARY}"
+  fi
 
   log "Installed ${BINARY} to ${INSTALL_DIR}/${BINARY}"
 

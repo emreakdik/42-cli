@@ -18,7 +18,21 @@
 
 ## Kurulum (`sudo` Gerektirmez)
 
-### Kaynaktan Kurulum (Önerilen)
+### Hazır Binary Kurulumu (42 Okul Bilgisayarları İçin Önerilen)
+
+Go derleyicisi veya `sudo` yetkisi gerektirmez — Linux/macOS (`amd64`/`arm64`) için SHA256 doğrulamalı küçük (~10 MB) statik binary'yi indirip `~/.local/bin/intra` konumuna kurar:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
+```
+
+`~/.local/bin` dizininin `PATH` içinde olduğundan emin olun (`~/.zshrc` veya `~/.bashrc`):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+### Kaynaktan Kurulum
 
 ```bash
 git clone https://github.com/emreakdik/42-cli.git
@@ -26,7 +40,7 @@ cd 42-cli
 make install
 ```
 
-Bu komut statik binary derler ve `~/.local/bin/intra` dizinine kurar (özel dizin için: `INSTALL_DIR=/ozel/yol make install`).
+Bu komut statik binary derler ve `~/.local/bin/intra` dizinine kurar (özel dizin için: `INSTALL_DIR=/ozel/yol make install`). Sistemde Go kurulu değilse `make install` otomatik olarak hazır sürüm binary'sini indirir.
 
 ### Go ile Kurulum
 
@@ -34,19 +48,7 @@ Bu komut statik binary derler ve `~/.local/bin/intra` dizinine kurar (özel dizi
 go install github.com/emreakdik/42-cli/cmd/intra@latest
 ```
 
-`~/.local/bin` (veya `$(go env GOPATH)/bin`) dizininin `PATH` içinde olduğundan emin olun (`~/.zshrc` veya `~/.bashrc`):
-
-```bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### Sürüm Paketi Kurulumu (Etiketli Sürümler)
-
-Etiketli sürümler yayımlandığında Linux/macOS (`amd64`/`arm64`) binary'lerini SHA256 doğrulamalı kurulum betiğiyle de yükleyebilirsiniz:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
-```
+`$(go env GOPATH)/bin` dizininin `PATH` içinde olduğundan emin olun.
 
 ## Hızlı Başlangıç (42 Intra OAuth2 Kurulumu)
 

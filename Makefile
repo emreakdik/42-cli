@@ -15,10 +15,16 @@ all: build
 build:
 	CGO_ENABLED=0 go build -ldflags="$(LDFLAGS)" -o bin/$(BINARY) ./cmd/intra
 
-install: build
-	mkdir -p "$(INSTALL_DIR)"
-	install -m 755 "bin/$(BINARY)" "$(INSTALL_DIR)/$(BINARY)"
-	@echo "Installed $(BINARY) to $(INSTALL_DIR)/$(BINARY)"
+install:
+	@if command -v go >/dev/null 2>&1; then \
+		$(MAKE) build && \
+		mkdir -p "$(INSTALL_DIR)" && \
+		install -m 755 "bin/$(BINARY)" "$(INSTALL_DIR)/$(BINARY)" && \
+		echo "Installed $(BINARY) to $(INSTALL_DIR)/$(BINARY)"; \
+	else \
+		echo "Go toolchain not found; downloading prebuilt release binary instead..."; \
+		INSTALL_DIR="$(INSTALL_DIR)" sh ./scripts/install.sh; \
+	fi
 
 test:
 	go test -race -cover ./...

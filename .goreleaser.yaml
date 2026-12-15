@@ -27,9 +27,10 @@ builds:
 
 archives:
   - id: default
-    builds:
+    ids:
       - intra
-    format: tar.gz
+    formats:
+      - tar.gz
     name_template: "42-cli_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
