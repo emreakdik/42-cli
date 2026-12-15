@@ -31,6 +31,7 @@ type Config struct {
 	Scopes       []string `json:"scopes"`
 	APIBaseURL   string   `json:"api_base_url"`
 	PDFDir       string   `json:"pdf_dir,omitempty"`
+	Language     string   `json:"language,omitempty"`
 }
 
 // Token holds OAuth2 credentials obtained for the authenticated user.
@@ -66,6 +67,7 @@ func (c *Config) Normalize() {
 	if len(c.Scopes) == 0 {
 		c.Scopes = []string{"public", "projects", "profile"}
 	}
+	c.Language = strings.ToLower(strings.TrimSpace(c.Language))
 }
 
 // RedactedSecret returns a masked representation safe for terminal display.

@@ -7,12 +7,13 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/config"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func newCacheCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "cache",
-		Short: "Manage local API response cache",
+		Short: i18n.T("cmd.cache.short"),
 	}
 	cmd.AddCommand(&cobra.Command{
 		Use:   "clear",

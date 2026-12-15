@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
 	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/config"
+	"github.com/emreakdik/42-cli/internal/i18n"
 	"github.com/emreakdik/42-cli/internal/tui"
 	"github.com/emreakdik/42-cli/internal/version"
 )
@@ -42,15 +45,80 @@ func Run(errOut io.Writer) int {
 	return 0
 }
 
+func initLanguage() {
+	if envLang := os.Getenv("INTRA_LANG"); i18n.IsValid(envLang) {
+		i18n.Set(envLang)
+		return
+	}
+	store, err := config.NewDefaultStore()
+	if err != nil {
+		return
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil {
+		return
+	}
+	if i18n.IsValid(cfg.Language) {
+		i18n.Set(cfg.Language)
+	}
+}
+
+func needsLogin() bool {
+	store, err := config.NewDefaultStore()
+	if err != nil {
+		return false
+	}
+	return storeNeedsLogin(store)
+}
+
+func storeNeedsLogin(store *config.Store) bool {
+	if store == nil {
+		return true
+	}
+	cfg, err := store.LoadConfig()
+	if err != nil || cfg.ClientID == "" || cfg.ClientSecret == "" {
+		return true
+	}
+	tok, err := store.LoadToken()
+	if err != nil {
+		return true
+	}
+	if tok.IsExpired(tokenRefreshSkew) && tok.RefreshToken == "" {
+		return true
+	}
+	return false
+}
+
+func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
+	if needsLogin() {
+		accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+		fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
+		if err := runAuthLogin(cmd.Context(), &loginFlags{}, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+			if errors.Is(err, ErrSetupCanceled) {
+				muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+				fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
+				return nil
+			}
+			return err
+		}
+	}
+	client, err := buildAPIClient(opts)
+	if err != nil {
+		return err
+	}
+	return tui.RunDashboard(cmd.Context(), client)
+}
+
 func newRootCmd(opts *rootOptions) *cobra.Command {
 	if opts == nil {
 		opts = &rootOptions{}
 	}
+	initLanguage()
 
 	cmd := &cobra.Command{
 		Use:           "intra",
-		Short:         "42 School Intra CLI & TUI",
-		Long:          "Manage your 42 School Intra profile, projects, Vogsphere repositories, evaluations, and slots from the terminal.",
+		Short:         i18n.T("root.short"),
+		Long:          i18n.T("root.long"),
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -62,19 +130,15 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() && (opts == nil || !opts.jsonOut) {
-				client, err := buildAPIClient(opts)
-				if err != nil {
-					return err
-				}
-				return tui.RunDashboard(cmd.Context(), client)
+				return runInteractiveDashboard(cmd, opts)
 			}
 			return cmd.Help()
 		},
 	}
 
-	cmd.PersistentFlags().BoolVar(&opts.noCache, "no-cache", false, "Bypass local response cache")
-	cmd.PersistentFlags().BoolVar(&opts.jsonOut, "json", false, "Output raw JSON where supported")
-	cmd.PersistentFlags().BoolVar(&opts.debug, "debug", false, "Show technical details when an error occurs")
+	cmd.PersistentFlags().BoolVar(&opts.noCache, "no-cache", false, i18n.T("root.flag.no_cache"))
+	cmd.PersistentFlags().BoolVar(&opts.jsonOut, "json", false, i18n.T("root.flag.json"))
+	cmd.PersistentFlags().BoolVar(&opts.debug, "debug", false, i18n.T("root.flag.debug"))
 
 	cmd.AddCommand(
 		newDashboardCmd(opts),
@@ -88,6 +152,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		newEventCmd(opts),
 		newNormCmd(opts),
 		newCacheCmd(),
+		newLangCmd(),
 	)
 
 	return cmd
@@ -97,20 +162,16 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:     "dashboard",
 		Aliases: []string{"ui", "tui"},
-		Short:   "Launch the full-screen 42 Intra TUI dashboard",
+		Short:   i18n.T("cmd.dashboard.short"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if !isInteractiveTTY() {
 				return &UserError{
-					Message: "The interactive dashboard requires a terminal (TTY).",
-					Hint:    "Run 'intra dashboard' in an interactive terminal, or use CLI commands such as 'intra me' and 'intra project list'.",
+					Message: i18n.T("root.err.tty_required"),
+					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			client, err := buildAPIClient(opts)
-			if err != nil {
-				return err
-			}
-			return tui.RunDashboard(cmd.Context(), client)
+			return runInteractiveDashboard(cmd, opts)
 		},
 	}
 }
@@ -130,8 +191,8 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
 			return "", &UserError{
-				Message: "You are not logged in to 42 Intra.",
-				Hint:    "Run 'intra auth login' to connect your 42 account.",
+				Message: i18n.T("root.err.not_logged_in"),
+				Hint:    i18n.T("root.err.run_login_hint"),
 				Cause:   err,
 			}
 		}
@@ -148,8 +209,8 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 
 	if tok.RefreshToken == "" {
 		return "", &UserError{
-			Message: "Your 42 Intra session has expired.",
-			Hint:    "Run 'intra auth login' to sign in again.",
+			Message: i18n.T("root.err.session_expired"),
+			Hint:    i18n.T("root.err.run_login_hint"),
 		}
 	}
 
@@ -215,8 +276,8 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
 			return nil, &UserError{
-				Message: "42 CLI is not configured yet.",
-				Hint:    "Run 'intra auth login' to set up your 42 API application and sign in.",
+				Message: i18n.T("root.err.not_configured"),
+				Hint:    i18n.T("root.err.not_configured_hint"),
 				Cause:   err,
 			}
 		}

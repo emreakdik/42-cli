@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func (m DashboardModel) renderTabBar(width int) string {
@@ -23,9 +24,19 @@ func (m DashboardModel) renderTabBar(width int) string {
 		Background(lipgloss.Color("#0969DA")).
 		Padding(0, 1)
 
-	titles := []string{"1 Profile", "2 Projects", "3 Evals & Slots", "4 Events"}
+	titles := []string{
+		i18n.T("tui.tab.profile"),
+		i18n.T("tui.tab.projects"),
+		i18n.T("tui.tab.evals"),
+		i18n.T("tui.tab.events"),
+	}
 	if width < 68 {
-		titles = []string{"1 Prof", "2 Proj", "3 Evals", "4 Ev"}
+		titles = []string{
+			i18n.T("tui.tab.short.profile"),
+			i18n.T("tui.tab.short.projects"),
+			i18n.T("tui.tab.short.evals"),
+			i18n.T("tui.tab.short.events"),
+		}
 	}
 
 	var tabs []string
@@ -39,7 +50,7 @@ func (m DashboardModel) renderTabBar(width int) string {
 
 	right := ""
 	if m.loadingProfile || m.loadingEvalsSlots || m.loadingEvents || m.eventBusy {
-		right = mutedStyle.Render(" loading...")
+		right = mutedStyle.Render(i18n.T("tui.loading"))
 	} else if m.me != nil && width >= 76 {
 		right = mutedStyle.Render("@" + m.me.Login)
 	}
@@ -58,17 +69,17 @@ func (m DashboardModel) renderTabBar(width int) string {
 
 func (m DashboardModel) footerHints() string {
 	if m.searching {
-		return "Type to filter  Enter: lock filter  Esc: clear search"
+		return i18n.T("tui.footer.search")
 	}
 	switch m.activeTab {
 	case tabProjects:
-		return "1-4/Tab: tabs  ↑/↓: select  /: search  f: filter  o: Intra  r: refresh  ?: help  q: quit"
+		return i18n.T("tui.footer.projects")
 	case tabEvalsSlots:
-		return "1-4/Tab: tabs  ↑/↓: scroll  h: upcoming/history  o: Intra  r: refresh  ?: help  q: quit"
+		return i18n.T("tui.footer.evals")
 	case tabEvents:
-		return "1-4/Tab: tabs  ↑/↓: select  Enter/Spc: register/cancel  /: search  o: Intra  r: refresh  q: quit"
+		return i18n.T("tui.footer.events")
 	default:
-		return "1-4/Tab: tabs  o: open Intra  r: refresh  ?: help  q: quit"
+		return i18n.T("tui.footer.default")
 	}
 }
 

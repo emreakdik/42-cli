@@ -16,13 +16,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func newSlotCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "slot",
 		Aliases: []string{"slots"},
-		Short:   "Manage your evaluation slots and check project availability",
+		Short:   i18n.T("cmd.slot.short"),
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() {

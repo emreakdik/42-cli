@@ -25,6 +25,7 @@ import (
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
 	"github.com/emreakdik/42-cli/internal/config"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 const intraProjectsWebBase = "https://projects.intra.42.fr/projects/"
@@ -33,7 +34,7 @@ func newProjectCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "project",
 		Aliases: []string{"proj", "p"},
-		Short:   "Manage 42 Intra projects, repositories, and subjects",
+		Short:   i18n.T("cmd.project.short"),
 	}
 
 	cmd.AddCommand(

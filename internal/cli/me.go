@@ -20,6 +20,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 const (
@@ -31,7 +32,7 @@ const (
 func newMeCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "me",
-		Short: "Show your 42 Intra profile summary",
+		Short: i18n.T("cmd.me.short"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runProfile(cmd.Context(), opts, "", cmd.OutOrStdout())
 		},
@@ -41,7 +42,7 @@ func newMeCmd(opts *rootOptions) *cobra.Command {
 func newUserCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "user <login>",
-		Short: "Show a 42 student profile summary by login",
+		Short: i18n.T("cmd.user.short"),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runProfile(cmd.Context(), opts, args[0], cmd.OutOrStdout())

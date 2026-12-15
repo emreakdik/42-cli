@@ -18,6 +18,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/emreakdik/42-cli/internal/i18n"
 	"github.com/emreakdik/42-cli/internal/version"
 )
 
@@ -36,7 +37,7 @@ func newNormCmd(opts *rootOptions) *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "norm",
-		Short: "Download and open the official 42 Norm PDF",
+		Short: i18n.T("cmd.norm.short"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runNorm(cmd.Context(), opts, defaultNormPDFTemplate, lang, outputPath, noOpen, urlOnly, cmd.OutOrStdout())
 		},

@@ -10,11 +10,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
 	"github.com/emreakdik/42-cli/internal/config"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 const (
@@ -32,7 +34,7 @@ type loginFlags struct {
 func newAuthCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "auth",
-		Short: "Authenticate and manage 42 Intra OAuth2 credentials",
+		Short: i18n.T("cmd.auth.short"),
 	}
 
 	cmd.AddCommand(
@@ -47,9 +49,15 @@ func newAuthLoginCmd() *cobra.Command {
 	flags := &loginFlags{}
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Log in to 42 Intra via OAuth2 browser flow",
+		Short: i18n.T("cmd.auth.login.short"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runAuthLogin(cmd.Context(), flags, cmd.InOrStdin(), cmd.OutOrStdout())
+			err := runAuthLogin(cmd.Context(), flags, cmd.InOrStdin(), cmd.OutOrStdout())
+			if errors.Is(err, ErrSetupCanceled) {
+				muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+				fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
+				return nil
+			}
+			return err
 		},
 	}
 
@@ -86,23 +94,34 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	}
 
 	if flags.reconfigure || cfg.ClientID == "" || cfg.ClientSecret == "" {
-		reader := bufio.NewReader(in)
-		if err := promptAppCredentials(reader, out, cfg, flags, auth.OpenBrowser); err != nil {
-			return err
+		if isInteractiveTTY() {
+			if err := runAuthWizard(cfg, flags, auth.OpenBrowser, copyToClipboard, out); err != nil {
+				return err
+			}
+		} else {
+			reader := bufio.NewReader(in)
+			if err := promptAppCredentials(reader, out, cfg, flags, auth.OpenBrowser); err != nil {
+				return err
+			}
 		}
 	}
 
 	cfg.Normalize()
 	if cfg.ClientID == "" || cfg.ClientSecret == "" {
 		return &UserError{
-			Message: "Both 42 API Client UID and Client Secret are required.",
-			Hint:    "Create an application at https://profile.intra.42.fr/oauth/applications and re-run 'intra auth login'.",
+			Message: i18n.T("auth.err_creds"),
+			Hint:    i18n.T("auth.err_creds_hint"),
 		}
 	}
 
 	if err := store.SaveConfig(cfg); err != nil {
 		return fmt.Errorf("save config: %w", err)
 	}
+
+	okStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
+	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.saved_config", store.ConfigPath()))
+	fmt.Fprintln(out, accentStyle.Render("→")+" "+i18n.T("auth.authorizing"))
 
 	loginCtx, cancel := context.WithTimeout(parentCtx, 3*time.Minute)
 	defer cancel()
@@ -112,8 +131,8 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return &UserError{
-				Message: "Browser authorization timed out before completing login.",
-				Hint:    "Re-run 'intra auth login' and click Authorize on 42 Intra within 3 minutes.",
+				Message: i18n.T("auth.err_timeout"),
+				Hint:    i18n.T("auth.err_timeout_hint"),
 				Cause:   err,
 			}
 		}
@@ -137,11 +156,11 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	)
 	me, err := apiClient.GetMe(verifyCtx)
 	if err != nil {
-		fmt.Fprintf(out, "Logged in and token saved to %s (could not fetch /v2/me: %v)\n", store.TokenPath(), err)
+		fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.logged_in_no_me", store.TokenPath(), err))
 		return nil
 	}
 
-	fmt.Fprintf(out, "Logged in as %s (%s)\n", me.Login, me.DisplayName)
+	fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.logged_in", me.Login, me.DisplayName))
 	return nil
 }
 
@@ -149,7 +168,7 @@ func newAuthStatusCmd() *cobra.Command {
 	var verify bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Show current authentication and configuration status",
+		Short: i18n.T("cmd.auth.status.short"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runAuthStatus(cmd.Context(), verify, cmd.OutOrStdout())
 		},
@@ -169,7 +188,7 @@ func runAuthStatus(ctx context.Context, verify bool, out io.Writer) error {
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			fmt.Fprintln(out, "Config:       not configured (run 'intra auth login')")
+			fmt.Fprintf(out, "Config:       %s\n", i18n.T("auth.status.no_cfg"))
 			return nil
 		}
 		return err
@@ -179,19 +198,22 @@ func runAuthStatus(ctx context.Context, verify bool, out io.Writer) error {
 	fmt.Fprintf(out, "Client Secret:%s\n", " "+cfg.RedactedSecret())
 	fmt.Fprintf(out, "Redirect URI: %s\n", cfg.RedirectURI)
 	fmt.Fprintf(out, "API Base URL: %s\n", cfg.APIBaseURL)
+	if cfg.Language != "" {
+		fmt.Fprintf(out, "Language:     %s (%s)\n", cfg.Language, i18n.NameFor(cfg.Language))
+	}
 
 	tok, err := store.LoadToken()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			fmt.Fprintln(out, "Session:      not logged in (run 'intra auth login')")
+			fmt.Fprintf(out, "Session:      %s\n", i18n.T("auth.status.no_tok"))
 			return nil
 		}
 		return err
 	}
 
-	status := "active"
+	status := i18n.T("auth.status.active")
 	if tok.IsExpired(0) {
-		status = "expired (will refresh on next request)"
+		status = i18n.T("auth.status.expired")
 	}
 	fmt.Fprintf(out, "Session:      %s\n", status)
 	if !tok.ExpiresAt.IsZero() {
@@ -218,7 +240,7 @@ func newAuthLogoutCmd() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
 		Use:   "logout",
-		Short: "Remove saved OAuth2 tokens",
+		Short: i18n.T("cmd.auth.logout.short"),
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			store, err := config.NewDefaultStore()
 			if err != nil {
@@ -231,10 +253,10 @@ func newAuthLogoutCmd() *cobra.Command {
 				if err := store.DeleteConfig(); err != nil {
 					return err
 				}
-				fmt.Fprintln(cmd.OutOrStdout(), "Removed saved tokens and application config.")
+				fmt.Fprintln(cmd.OutOrStdout(), i18n.T("auth.logout.all"))
 				return nil
 			}
-			fmt.Fprintln(cmd.OutOrStdout(), "Logged out (saved OAuth tokens removed).")
+			fmt.Fprintln(cmd.OutOrStdout(), i18n.T("auth.logout.token"))
 			return nil
 		},
 	}

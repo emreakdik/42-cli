@@ -15,13 +15,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func newEventCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "event",
 		Aliases: []string{"ev", "events"},
-		Short:   "Browse and register for 42 campus events",
+		Short:   i18n.T("cmd.event.short"),
 	}
 
 	cmd.AddCommand(

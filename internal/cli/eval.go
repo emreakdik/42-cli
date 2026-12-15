@@ -15,13 +15,14 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func newEvalCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "eval",
 		Aliases: []string{"e", "evaluation", "evaluations"},
-		Short:   "View upcoming or past evaluations and clone peer repos",
+		Short:   i18n.T("cmd.eval.short"),
 	}
 
 	cmd.AddCommand(

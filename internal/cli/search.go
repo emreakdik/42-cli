@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/emreakdik/42-cli/internal/api"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 func newSearchCmd(opts *rootOptions) *cobra.Command {
@@ -21,7 +22,7 @@ func newSearchCmd(opts *rootOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "search <query>",
 		Aliases: []string{"find"},
-		Short:   "Search 42 students by login prefix",
+		Short:   i18n.T("cmd.search.short"),
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runUserSearch(cmd.Context(), opts, args[0], campusOnly, listOnly, cmd.OutOrStdout())
