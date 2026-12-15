@@ -4,6 +4,8 @@
 
 `42-cli` brings **42 School Intra** to your terminal through the `intra` command. Inspired by `gh`, it pairs fast CLI workflows with a full-screen ASCII/TUI dashboard so you can check your profile, browse campus projects, manage evaluation slots, clone Vogsphere repositories, and join events without waiting on the browser.
 
+> **Note:** `42-cli` is an unofficial, student-made community tool and is not affiliated with, endorsed by, or maintained by 42 School.
+
 ## Features
 
 - **Full-Screen TUI Dashboard (`intra` / `intra dashboard`):** 4-tab terminal interface with transparent-background-safe adaptive colors, ASCII `42` profile banner, **ASCII logtime heatmap**, project browser, evaluations & slots view, and live campus event registration.
@@ -57,6 +59,8 @@ intra auth login
 ```
 
 Enter your Client UID and Client Secret when prompted (they are saved locally with `0600` permissions). Your browser opens to authorize `public`, `projects`, and `profile` scopes.
+
+> **Tip:** 42 Intra automatically rotates your application's **Client Secret** every month for security. If authentication or token refresh fails after a rotation, copy the new Client Secret from [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) and re-run `intra auth login`.
 
 Other auth commands:
 

@@ -4,6 +4,8 @@
 
 `42-cli`, **42 Okulu Intra** deneyimini `intra` komutuyla terminalinize taşır. `gh` aracından ilham alarak hızlı CLI komutlarını tam ekran bir ASCII/TUI dashboard ile birleştirir; böylece tarayıcıyı beklemeden profilinizi görüntüleyebilir, kampüs projelerinizi yönetebilir, değerlendirme slotu açıp kapatabilir, Vogsphere repolarını klonlayabilir ve etkinliklere katılabilirsiniz.
 
+> **Not:** `42-cli`, öğrenciler tarafından geliştirilen resmi olmayan (unofficial) bir topluluk aracıdır; 42 Okulu ile resmi bir bağı yoktur.
+
 ## Özellikler
 
 - **Tam Ekran TUI Dashboard (`intra` / `intra dashboard`):** Şeffaf terminallerle uyumlu adaptif renklere sahip 4 sekmeli arayüz; ASCII `42` profil kartı, **ASCII logtime ısı haritası**, proje tarayıcısı, değerlendirme & slot ekranı ve kampüs etkinlik kaydı.
@@ -57,6 +59,8 @@ intra auth login
 ```
 
 İstendiğinde Client UID ve Client Secret bilgilerini girin (yerelde `0600` izniyle kaydedilir). Tarayıcıda açılan sayfadan `public`, `projects` ve `profile` izinlerini onaylayın.
+
+> **İpucu:** 42 Intra, güvenlik nedeniyle uygulamanızın **Client Secret** bilgisini her ay otomatik olarak yeniler. Aylık yenileme sonrasında giriş veya token yenileme hatası alırsanız [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) sayfasından yeni Client Secret'ı alıp `intra auth login` komutunu tekrar çalıştırın.
 
 Diğer oturum komutları:
 
