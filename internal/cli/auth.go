@@ -17,6 +17,11 @@ import (
 	"github.com/emreakdik/42-cli/internal/config"
 )
 
+const (
+	intraNewOAuthAppURL = "https://profile.intra.42.fr/oauth/applications/new"
+	intraOAuthAppsURL   = "https://profile.intra.42.fr/oauth/applications"
+)
+
 type loginFlags struct {
 	clientID     string
 	clientSecret string
@@ -82,30 +87,8 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 
 	if flags.reconfigure || cfg.ClientID == "" || cfg.ClientSecret == "" {
 		reader := bufio.NewReader(in)
-		if cfg.ClientID == "" || flags.reconfigure {
-			val, err := promptValue(reader, out, "42 API Client UID", cfg.ClientID)
-			if err != nil {
-				return err
-			}
-			cfg.ClientID = val
-		}
-		if cfg.ClientSecret == "" || flags.reconfigure {
-			val, err := promptValue(reader, out, "42 API Client Secret", "")
-			if err != nil {
-				return err
-			}
-			if val != "" {
-				cfg.ClientSecret = val
-			}
-		}
-		if flags.reconfigure && flags.redirectURI == "" {
-			val, err := promptValue(reader, out, "Redirect URI", cfg.RedirectURI)
-			if err != nil {
-				return err
-			}
-			if val != "" {
-				cfg.RedirectURI = val
-			}
+		if err := promptAppCredentials(reader, out, cfg, flags, auth.OpenBrowser); err != nil {
+			return err
 		}
 	}
 
@@ -257,6 +240,86 @@ func newAuthLogoutCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&all, "all", false, "Also remove saved client_id/client_secret config")
 	return cmd
+}
+
+func promptAppCredentials(reader *bufio.Reader, out io.Writer, cfg *config.Config, flags *loginFlags, openBrowser func(string) error) error {
+	cfg.Normalize()
+
+	isFirstSetup := cfg.ClientID == "" && cfg.ClientSecret == ""
+	setupURL := intraOAuthAppsURL
+	if isFirstSetup {
+		setupURL = intraNewOAuthAppURL
+	}
+
+	fmt.Fprintln(out, "")
+	if isFirstSetup {
+		fmt.Fprintln(out, "First-time 42 Intra OAuth setup (~20s, saved locally in ~/.config/42-cli):")
+	} else {
+		fmt.Fprintln(out, "Update your 42 Intra OAuth application credentials (saved locally in ~/.config/42-cli):")
+	}
+	fmt.Fprintln(out, "Each student uses their own 42 API app so credentials stay local and rate limits are not shared.")
+	fmt.Fprintf(out, "  1. Open: %s\n", setupURL)
+	if isFirstSetup {
+		fmt.Fprintln(out, "  2. Name: 42-cli (or any name)")
+	} else {
+		fmt.Fprintln(out, "  2. Select your existing app and copy the rotated Client Secret")
+	}
+	fmt.Fprintf(out, "  3. Redirect URI: %s\n", cfg.RedirectURI)
+	fmt.Fprintln(out, "  4. Click Submit, then paste the Client UID and Client Secret below")
+	fmt.Fprintln(out, "Tip: 42 Intra rotates Client Secrets monthly; re-run 'intra auth login --reconfigure' if refresh fails.")
+	fmt.Fprintln(out, "")
+
+	if openBrowser != nil {
+		openNow, err := promptYesDefault(reader, out, "Open 42 Intra OAuth page in your browser now?")
+		if err != nil {
+			return err
+		}
+		if openNow {
+			if err := openBrowser(setupURL); err != nil {
+				fmt.Fprintf(out, "Could not open browser automatically (%v); open the URL above manually.\n", err)
+			}
+		}
+	}
+
+	if cfg.ClientID == "" || flags.reconfigure {
+		val, err := promptValue(reader, out, "42 API Client UID", cfg.ClientID)
+		if err != nil {
+			return err
+		}
+		cfg.ClientID = val
+	}
+	if cfg.ClientSecret == "" || flags.reconfigure {
+		val, err := promptValue(reader, out, "42 API Client Secret", "")
+		if err != nil {
+			return err
+		}
+		if val != "" {
+			cfg.ClientSecret = val
+		}
+	}
+	if flags.reconfigure && flags.redirectURI == "" {
+		val, err := promptValue(reader, out, "Redirect URI", cfg.RedirectURI)
+		if err != nil {
+			return err
+		}
+		if val != "" {
+			cfg.RedirectURI = val
+		}
+	}
+	return nil
+}
+
+func promptYesDefault(reader *bufio.Reader, out io.Writer, prompt string) (bool, error) {
+	fmt.Fprintf(out, "%s [Y/n]: ", prompt)
+	line, err := reader.ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return false, fmt.Errorf("read confirmation: %w", err)
+	}
+	if errors.Is(err, io.EOF) && strings.TrimSpace(line) == "" {
+		return false, nil
+	}
+	ans := strings.ToLower(strings.TrimSpace(line))
+	return ans == "" || ans == "y" || ans == "yes", nil
 }
 
 func promptValue(reader *bufio.Reader, out io.Writer, label, current string) (string, error) {
