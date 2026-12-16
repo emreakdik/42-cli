@@ -14,10 +14,10 @@ import (
 const fallbackClusterName = "other"
 
 var (
-	// Matches standard 42 workstation hostnames such as c1r2s3, k1m2s3, f1r2s3, e1r2p3, paul-f4Ar1s2.
+	// Matches standard 3-part 42 workstation hostnames such as c1r2s3, k1m2s3, k0r1p10, k1r0p1, paul-f4Ar1s2.
 	hostThreePartRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+[a-zA-Z]?)([a-zA-Z])([0-9]+)([a-zA-Z])([0-9]+)$`)
-	// Matches 2-part workstation hostnames without a row segment such as c1s5 or lab2p12.
-	hostTwoPartRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+)([a-zA-Z])([0-9]+)$`)
+	// Matches 2-part workstation hostnames without a row segment such as c1s5, k0_p4, k1_p1, k2-p4.
+	hostTwoPartRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+)([_-]?)([a-zA-Z])([0-9]+)$`)
 )
 
 // parsedHost holds the structured cluster, row, and seat coordinates extracted from a 42 host name.
@@ -28,6 +28,7 @@ type parsedHost struct {
 	Row        int
 	SeatPrefix string
 	Seat       int
+	Separator  string // "_" or "-" for rowless separated posts like k0_p4
 	Structured bool
 }
 
@@ -39,15 +40,16 @@ type clusterSeat struct {
 	Location *api.Location // nil when the seat is currently empty
 }
 
-// clusterGrid represents one cluster's full dynamic 1..MaxRow x 1..MaxSeat layout.
+// clusterGrid represents one cluster's full dynamic layout (MinRow..MaxRowNum x 1..MaxSeat).
 type clusterGrid struct {
 	Name        string
 	RowPrefix   string
 	SeatPrefix  string
-	MaxRow      int
+	MinRow      int
+	MaxRow      int // number of rows in Seats
 	MaxSeat     int
 	ActiveCount int
-	Seats       [][]clusterSeat // [rowIdx][seatIdx], 0-indexed for Row 1..MaxRow, Seat 1..MaxSeat
+	Seats       [][]clusterSeat // [rowIdx][seatIdx], rowIdx 0 corresponds to MinRow
 }
 
 // parseHost parses a 42 workstation hostname (stripping any FQDN domain suffix) into cluster/row/seat.
@@ -63,7 +65,7 @@ func parseHost(raw string) parsedHost {
 	if m := hostThreePartRe.FindStringSubmatch(host); len(m) == 6 {
 		row, errR := strconv.Atoi(m[3])
 		seat, errS := strconv.Atoi(m[5])
-		if errR == nil && errS == nil && row > 0 && seat > 0 {
+		if errR == nil && errS == nil && row >= 0 && seat > 0 {
 			return parsedHost{
 				Raw:        host,
 				Cluster:    m[1],
@@ -76,16 +78,24 @@ func parseHost(raw string) parsedHost {
 		}
 	}
 
-	if m := hostTwoPartRe.FindStringSubmatch(host); len(m) == 4 {
-		seat, errS := strconv.Atoi(m[3])
+	if m := hostTwoPartRe.FindStringSubmatch(host); len(m) == 5 {
+		seat, errS := strconv.Atoi(m[4])
 		if errS == nil && seat > 0 {
+			sep := m[2]
+			row := 1
+			if sep != "" {
+				// Separated rowless seats (e.g. k0_p4 at 42 Mulhouse) live on row 0
+				// so they belong to cluster k0 without colliding with k0r1p4.
+				row = 0
+			}
 			return parsedHost{
 				Raw:        host,
 				Cluster:    m[1],
 				RowPrefix:  "",
-				Row:        1,
-				SeatPrefix: m[2],
+				Row:        row,
+				SeatPrefix: m[3],
 				Seat:       seat,
+				Separator:  sep,
 				Structured: true,
 			}
 		}
@@ -98,7 +108,7 @@ func parseHost(raw string) parsedHost {
 	}
 }
 
-// buildClusterGrids groups active locations into naturally-sorted dynamic cluster grids (1..maxRow x 1..maxSeat).
+// buildClusterGrids groups active locations into naturally-sorted dynamic cluster grids.
 func buildClusterGrids(locations []api.Location) []clusterGrid {
 	type coord struct {
 		row  int
@@ -108,7 +118,9 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 		name       string
 		rowPrefix  string
 		seatPrefix string
-		maxRow     int
+		row0Sep    string
+		hasRowZero bool
+		maxRowNum  int
 		maxSeat    int
 		byCoord    map[coord]api.Location
 		unparsed   []api.Location
@@ -143,14 +155,20 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 		}
 
 		acc := getAcc(p.Cluster)
-		if acc.rowPrefix == "" {
+		if acc.rowPrefix == "" && p.RowPrefix != "" {
 			acc.rowPrefix = p.RowPrefix
 		}
-		if acc.seatPrefix == "" {
+		if acc.seatPrefix == "" && p.SeatPrefix != "" {
 			acc.seatPrefix = p.SeatPrefix
 		}
-		if p.Row > acc.maxRow {
-			acc.maxRow = p.Row
+		if p.Row == 0 {
+			acc.hasRowZero = true
+			if p.Separator != "" && acc.row0Sep == "" {
+				acc.row0Sep = p.Separator
+			}
+		}
+		if p.Row > acc.maxRowNum {
+			acc.maxRowNum = p.Row
 		}
 		if p.Seat > acc.maxSeat {
 			acc.maxSeat = p.Seat
@@ -189,6 +207,7 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 			}
 			grids = append(grids, clusterGrid{
 				Name:        acc.name,
+				MinRow:      1,
 				MaxRow:      rows,
 				MaxSeat:     maxCols,
 				ActiveCount: len(acc.unparsed),
@@ -197,15 +216,21 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 			continue
 		}
 
-		if acc.maxRow <= 0 || acc.maxSeat <= 0 {
+		if acc.maxSeat <= 0 || (!acc.hasRowZero && acc.maxRowNum <= 0) {
 			continue
 		}
 
-		seats := make([][]clusterSeat, acc.maxRow)
-		for r := 1; r <= acc.maxRow; r++ {
+		startRow := 1
+		if acc.hasRowZero {
+			startRow = 0
+		}
+		rowCount := acc.maxRowNum - startRow + 1
+		seats := make([][]clusterSeat, rowCount)
+		for ri := 0; ri < rowCount; ri++ {
+			r := startRow + ri
 			rowCells := make([]clusterSeat, acc.maxSeat)
 			for s := 1; s <= acc.maxSeat; s++ {
-				host := formatSeatHost(acc.name, acc.rowPrefix, r, acc.seatPrefix, s)
+				host := formatSeatHost(acc.name, acc.rowPrefix, acc.row0Sep, r, acc.seatPrefix, s)
 				cell := clusterSeat{
 					Host: host,
 					Row:  r,
@@ -218,14 +243,15 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 				}
 				rowCells[s-1] = cell
 			}
-			seats[r-1] = rowCells
+			seats[ri] = rowCells
 		}
 
 		grids = append(grids, clusterGrid{
 			Name:        acc.name,
 			RowPrefix:   acc.rowPrefix,
 			SeatPrefix:  acc.seatPrefix,
-			MaxRow:      acc.maxRow,
+			MinRow:      startRow,
+			MaxRow:      rowCount,
 			MaxSeat:     acc.maxSeat,
 			ActiveCount: len(acc.byCoord),
 			Seats:       seats,
@@ -245,7 +271,10 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 	return grids
 }
 
-func formatSeatHost(cluster, rowPrefix string, row int, seatPrefix string, seat int) string {
+func formatSeatHost(cluster, rowPrefix, row0Sep string, row int, seatPrefix string, seat int) string {
+	if row == 0 && row0Sep != "" {
+		return fmt.Sprintf("%s%s%s%d", cluster, row0Sep, seatPrefix, seat)
+	}
 	if rowPrefix != "" {
 		return fmt.Sprintf("%s%s%d%s%d", cluster, rowPrefix, row, seatPrefix, seat)
 	}

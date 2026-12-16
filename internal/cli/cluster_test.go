@@ -47,6 +47,18 @@ func TestParseHost(t *testing.T) {
 			cluster: "c3", rowPrefix: "", row: 1, seatPrefix: "s", seat: 8, structured: true,
 		},
 		{
+			name: "mulhouse underscore rowless host k0_p4", raw: "k0_p4",
+			cluster: "k0", rowPrefix: "", row: 0, seatPrefix: "p", seat: 4, structured: true,
+		},
+		{
+			name: "mulhouse row-zero host k1r0p1", raw: "k1r0p1",
+			cluster: "k1", rowPrefix: "r", row: 0, seatPrefix: "p", seat: 1, structured: true,
+		},
+		{
+			name: "mulhouse k0 standard host", raw: "k0r1p10",
+			cluster: "k0", rowPrefix: "r", row: 1, seatPrefix: "p", seat: 10, structured: true,
+		},
+		{
 			name: "unstructured hostname", raw: "ariel",
 			cluster: fallbackClusterName, structured: false,
 		},
@@ -114,6 +126,44 @@ func TestBuildClusterGrids(t *testing.T) {
 	ci, ri, si, found := findUserInGrids(grids, "ALICE")
 	if !found || ci != 1 || ri != 1 || si != 2 {
 		t.Errorf("findUserInGrids(ALICE) = (%d,%d,%d,%v), want (1,1,2,true)", ci, ri, si, found)
+	}
+}
+
+func TestBuildClusterGridsMulhouseK0AndRowZero(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 22, 0, 0, 0, time.UTC)
+	locs := []api.Location{
+		{ID: 1, Host: "k0_p4", BeginAt: t0, User: api.LocationUser{ID: 1, Login: "u_k0p4"}},
+		{ID: 2, Host: "k0r1p4", BeginAt: t0, User: api.LocationUser{ID: 2, Login: "u_k0r1p4"}},
+		{ID: 3, Host: "k1r0p1", BeginAt: t0, User: api.LocationUser{ID: 3, Login: "u_k1r0p1"}},
+		{ID: 4, Host: "k1r2p3", BeginAt: t0, User: api.LocationUser{ID: 4, Login: "u_k1r2p3"}},
+	}
+
+	grids := buildClusterGrids(locs)
+	if len(grids) != 2 || grids[0].Name != "k0" || grids[1].Name != "k1" {
+		t.Fatalf("expected [k0, k1] with no 'other' fallback, got %+v", grids)
+	}
+
+	k0 := grids[0]
+	if k0.MinRow != 0 || k0.MaxRow != 2 || k0.ActiveCount != 2 {
+		t.Fatalf("unexpected k0 dims: minRow=%d maxRow=%d active=%d", k0.MinRow, k0.MaxRow, k0.ActiveCount)
+	}
+	// k0_p4 on row 0 and k0r1p4 on row 1 must not collide.
+	if k0.Seats[0][3].Location == nil || k0.Seats[0][3].Location.User.Login != "u_k0p4" {
+		t.Errorf("expected u_k0p4 at row0 seat4, got %+v", k0.Seats[0][3])
+	}
+	if k0.Seats[1][3].Location == nil || k0.Seats[1][3].Location.User.Login != "u_k0r1p4" {
+		t.Errorf("expected u_k0r1p4 at row1 seat4, got %+v", k0.Seats[1][3])
+	}
+	if k0.Seats[0][0].Host != "k0_p1" {
+		t.Errorf("expected synthesized row0 host k0_p1, got %q", k0.Seats[0][0].Host)
+	}
+
+	k1 := grids[1]
+	if k1.MinRow != 0 || k1.MaxRow != 3 || k1.ActiveCount != 2 {
+		t.Fatalf("unexpected k1 dims: minRow=%d maxRow=%d active=%d", k1.MinRow, k1.MaxRow, k1.ActiveCount)
+	}
+	if k1.Seats[0][0].Location == nil || k1.Seats[0][0].Location.User.Login != "u_k1r0p1" {
+		t.Errorf("expected u_k1r0p1 at row0 seat1, got %+v", k1.Seats[0][0])
 	}
 }
 

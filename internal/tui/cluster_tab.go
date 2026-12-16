@@ -19,7 +19,7 @@ const clusterFallbackName = "other"
 
 var (
 	tuiHostThreePartRe = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+[a-zA-Z]?)([a-zA-Z])([0-9]+)([a-zA-Z])([0-9]+)$`)
-	tuiHostTwoPartRe   = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+)([a-zA-Z])([0-9]+)$`)
+	tuiHostTwoPartRe   = regexp.MustCompile(`^([a-zA-Z][a-zA-Z0-9-]*?[0-9]+)([_-]?)([a-zA-Z])([0-9]+)$`)
 )
 
 type tuiClusterDensity int
@@ -92,7 +92,9 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 		name       string
 		rowPrefix  string
 		seatPrefix string
-		maxRow     int
+		row0Sep    string
+		hasRowZero bool
+		maxRowNum  int
 		maxSeat    int
 		byCoord    map[coord]api.Location
 		unparsed   []api.Location
@@ -123,7 +125,7 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 		if m := tuiHostThreePartRe.FindStringSubmatch(host); len(m) == 6 {
 			row, errR := strconv.Atoi(m[3])
 			seat, errS := strconv.Atoi(m[5])
-			if errR == nil && errS == nil && row > 0 && seat > 0 {
+			if errR == nil && errS == nil && row >= 0 && seat > 0 {
 				a := getAcc(m[1])
 				if a.rowPrefix == "" {
 					a.rowPrefix = m[2]
@@ -131,8 +133,11 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 				if a.seatPrefix == "" {
 					a.seatPrefix = m[4]
 				}
-				if row > a.maxRow {
-					a.maxRow = row
+				if row == 0 {
+					a.hasRowZero = true
+				}
+				if row > a.maxRowNum {
+					a.maxRowNum = row
 				}
 				if seat > a.maxSeat {
 					a.maxSeat = seat
@@ -145,20 +150,29 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 			}
 		}
 
-		if m := tuiHostTwoPartRe.FindStringSubmatch(host); len(m) == 4 {
-			seat, errS := strconv.Atoi(m[3])
+		if m := tuiHostTwoPartRe.FindStringSubmatch(host); len(m) == 5 {
+			seat, errS := strconv.Atoi(m[4])
 			if errS == nil && seat > 0 {
 				a := getAcc(m[1])
-				if a.seatPrefix == "" {
-					a.seatPrefix = m[2]
+				sep := m[2]
+				row := 1
+				if sep != "" {
+					row = 0
+					a.hasRowZero = true
+					if a.row0Sep == "" {
+						a.row0Sep = sep
+					}
 				}
-				if a.maxRow < 1 {
-					a.maxRow = 1
+				if a.seatPrefix == "" {
+					a.seatPrefix = m[3]
+				}
+				if row > a.maxRowNum {
+					a.maxRowNum = row
 				}
 				if seat > a.maxSeat {
 					a.maxSeat = seat
 				}
-				c := coord{row: 1, seat: seat}
+				c := coord{row: row, seat: seat}
 				if prev, exists := a.byCoord[c]; !exists || locCopy.BeginAt.After(prev.BeginAt) {
 					a.byCoord[c] = locCopy
 				}
@@ -206,15 +220,23 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 			continue
 		}
 
-		if a.maxRow <= 0 || a.maxSeat <= 0 {
+		if a.maxSeat <= 0 || (!a.hasRowZero && a.maxRowNum <= 0) {
 			continue
 		}
-		seats := make([][]tuiClusterSeat, a.maxRow)
-		for r := 1; r <= a.maxRow; r++ {
+		startRow := 1
+		if a.hasRowZero {
+			startRow = 0
+		}
+		rowCount := a.maxRowNum - startRow + 1
+		seats := make([][]tuiClusterSeat, rowCount)
+		for ri := 0; ri < rowCount; ri++ {
+			r := startRow + ri
 			rowCells := make([]tuiClusterSeat, a.maxSeat)
 			for s := 1; s <= a.maxSeat; s++ {
 				host := fmt.Sprintf("%s%s%d", a.name, a.seatPrefix, s)
-				if a.rowPrefix != "" {
+				if r == 0 && a.row0Sep != "" {
+					host = fmt.Sprintf("%s%s%s%d", a.name, a.row0Sep, a.seatPrefix, s)
+				} else if a.rowPrefix != "" {
 					host = fmt.Sprintf("%s%s%d%s%d", a.name, a.rowPrefix, r, a.seatPrefix, s)
 				}
 				cell := tuiClusterSeat{Host: host, Row: r, Seat: s}
@@ -225,13 +247,13 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 				}
 				rowCells[s-1] = cell
 			}
-			seats[r-1] = rowCells
+			seats[ri] = rowCells
 		}
 		grids = append(grids, tuiClusterGrid{
 			Name:        a.name,
 			RowPrefix:   a.rowPrefix,
 			SeatPrefix:  a.seatPrefix,
-			MaxRow:      a.maxRow,
+			MaxRow:      rowCount,
 			MaxSeat:     a.maxSeat,
 			ActiveCount: len(a.byCoord),
 			Seats:       seats,
@@ -577,7 +599,11 @@ func (m DashboardModel) renderClusterTab(width, bodyHeight int) []string {
 		if rp == "" {
 			rp = "R"
 		}
-		lbl := truncatePad(fmt.Sprintf("%s%d", rp, ri+1), layout.RowLabelW)
+		rowNum := ri + 1
+		if len(row) > 0 {
+			rowNum = row[0].Row
+		}
+		lbl := truncatePad(fmt.Sprintf("%s%d", rp, rowNum), layout.RowLabelW)
 		if layout.CellHeight >= 4 {
 			lbl = "\n" + lbl
 		}

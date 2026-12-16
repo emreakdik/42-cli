@@ -709,7 +709,11 @@ func (m clusterTUIModel) renderGridView() string {
 		if rowPrefix == "" {
 			rowPrefix = "R"
 		}
-		labelText := truncatePad(fmt.Sprintf("%s%d", rowPrefix, ri+1), layout.RowLabelW)
+		rowNum := ri + 1
+		if len(row) > 0 {
+			rowNum = row[0].Row
+		}
+		labelText := truncatePad(fmt.Sprintf("%s%d", rowPrefix, rowNum), layout.RowLabelW)
 		if layout.CellHeight >= 4 {
 			labelText = "\n" + labelText
 		}
