@@ -2,180 +2,155 @@
 
 # 42-cli
 
-`42-cli` brings **42 School Intra** to your terminal through the `intra` command. Inspired by `gh`, it pairs fast CLI workflows with a full-screen ASCII/TUI dashboard so you can check your profile, browse campus projects, manage evaluation slots, clone Vogsphere repositories, and join events without waiting on the browser.
+`42-cli` brings **42 School Intra** right into your terminal with the `intra` command. Whether you want to glance at your campus clusters, find teammates for your next group project, manage evaluation slots, or clone a Vogsphere repo, everything is a short command away — no browser tab juggling needed.
 
-> **Note:** `42-cli` is an unofficial, student-made community tool and is not affiliated with, endorsed by, or maintained by 42 School.
+> *`42-cli` is an unofficial, student-made community project and is not affiliated with or maintained by 42 School.*
 
-## Features
+---
 
-- **Full-Screen TUI Dashboard (`intra` / `intra dashboard`):** 4-tab terminal interface with transparent-background-safe adaptive colors, ASCII `42` profile banner, **ASCII logtime heatmap**, project browser, evaluations & slots view, and live campus event registration.
-- **Global Campus & Holy Graph Ring Awareness (`intra project`):** Lists your projects, resolves `42next` and classic `42cursus` curriculum tracks across any 42 campus, filters available registrations to your current Holy Graph ring, opens interactive arrow-key pickers when no argument is given, clones Vogsphere repos safely, and explains registration locks cleanly.
-- **Visual Slot Scheduler & Fast Shortcuts (`intra slot`):** Interactive 7-day 15-minute slot grid (`1` to toggle 1h, `2` to toggle 2h, `Space` for 15m) plus concise commands such as `intra slot open 14:00-16:00`, `intra slot open +1h 2h`, and `intra slot close --all`.
-- **Peer Evaluations (`intra eval`):** List upcoming or past evaluations with scores, flags, and comments, and clone peer Vogsphere repositories with one command.
-- **Campus Events (`intra event`):** Browse cursus-filtered campus events, check capacity, and register or unregister directly from the terminal.
-- **Interactive Campus Cluster Map (`intra cluster`):** Responsive auto-fit desk grid showing active students in your campus clusters with desk IDs, logins, display names, session durations, live refresh (`r`), zoom modes (`z`), student detail cards (`Enter`), browser profile links (`o`), and `--plain` static output.
-- **Group Project Peer Finder (`intra peers`):** Finds teammates in your campus who are registered for a group project and still searching or have an unlocked open team, sorts students currently seated in the cluster first, and lets you inspect profiles (`Enter`) or open them in Intra (`o`).
-- **Student Search & 42 Norm (`intra search`, `intra user`, `intra norm`):** Look up peers by login prefix (globally or within your campus) and download/cache official 42 Norm PDFs and project subjects.
-- **42 Cluster Friendly (No `sudo` Required):** Builds a static `CGO_ENABLED=0` binary installed into `~/.local/bin/intra`, enforces `1.5 req/s` rate limiting below Intra's `2 req/s` cap, caches responses in `~/.cache/42-cli/`, and stores OAuth2 tokens at `~/.config/42-cli/` with `0600` permissions.
+## Quick Start
 
-## Installation (No `sudo` Required)
+### 1. Install (No `sudo` required)
 
-### Prebuilt Binary Installer (Recommended for 42 Clusters)
-
-No Go toolchain or `sudo` required — downloads a small (~10 MB) static binary for Linux/macOS (`amd64`/`arm64`) with SHA256 verification and installs it to `~/.local/bin/intra`:
+Works out of the box on 42 cluster machines (Linux & macOS, `amd64`/`arm64`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
 ```
 
-Ensure `~/.local/bin` is in your `PATH` (for `~/.zshrc` or `~/.bashrc`):
+Make sure `~/.local/bin` is in your `PATH` (in `~/.zshrc` or `~/.bashrc`):
 
 ```bash
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### From Source
+<details>
+<summary>Other install options (from source or with Go)</summary>
 
 ```bash
-git clone https://github.com/emreakdik/42-cli.git
-cd 42-cli
-make install
-```
+# From source
+git clone https://github.com/emreakdik/42-cli.git && cd 42-cli && make install
 
-This compiles a static binary and installs it to `~/.local/bin/intra` (override with `INSTALL_DIR=/custom/path make install`). If Go is not installed on your machine, `make install` automatically falls back to downloading the prebuilt release binary.
-
-### With Go
-
-```bash
+# Or with Go
 go install github.com/emreakdik/42-cli/cmd/intra@latest
 ```
 
-Make sure `$(go env GOPATH)/bin` is in your `PATH`.
+</details>
 
-## Quick Start (One-Click 42 Intra Login)
-
-Log in directly from your terminal — no manual OAuth app setup required:
+### 2. Sign In (One Click)
 
 ```bash
 intra auth login
 ```
 
-Your browser opens 42 Intra to authorize `public`, `projects`, and `profile` scopes, and your session is stored locally with `0600` permissions.
+Your browser opens 42 Intra to approve access — no manual OAuth app setup needed. Your tokens stay safely on your machine (`0600` permissions).
 
-Prefer using your own 42 OAuth application (e.g. dedicated rate limit)? Run:
+> Prefer using your own 42 OAuth application? Run `intra auth login --custom` anytime.
 
-```bash
-intra auth login --custom
-```
+---
 
-Other auth & update commands:
+## Highlights
 
-```bash
-intra auth status --verify   # Check saved config and verify active token
-intra auth logout            # Remove saved tokens (--all also removes client config)
-intra update                 # Check for and install the latest 42-cli release (--check, -y)
-```
+- **Full-Screen TUI Dashboard (`intra`):** A clean 5-tab terminal workspace with your profile & ASCII logtime heatmap, projects, evaluations & slots, campus events, and a live cluster map.
+- **Live Campus Cluster Map (`intra cluster`):** See who is seated where across your campus clusters. Automatically adapts to your terminal size, highlights your desk and searched peers, shows detail cards on `Enter`, and opens Intra profiles with `o`.
+- **Group Project Peer Finder (`intra peers`):** Looking for a teammate? Lists students in your campus who are registered for the same group project and still searching or have an unlocked open team — with students currently seated in the cluster right at the top. Press `Enter` to inspect a profile or `o` to open it in Intra.
+- **Projects, Holy Graph & 42 Norm (`intra project`, `intra norm`):** Browse your active projects, see what is next in your Holy Graph ring (`42next` & `42cursus`), clone Vogsphere repos, read subjects, and open the official 42 Norm PDF.
+- **Visual Slot Scheduler & Evaluations (`intra slot`, `intra eval`):** Open or close evaluation slots in an interactive 7-day grid — or use fast shortcuts like `intra slot open +1h 2h` — and clone peer evaluation repos in one step.
+- **Campus Events & Student Lookup (`intra event`, `intra search`, `intra me`):** Browse and join campus events, check your profile, or search peers by login prefix.
+- **Cluster-Friendly & Self-Updating (`intra update`, `intra lang`):** Single static binary, smart retries with a gentle loading indicator when Intra is slow, built-in SHA256-verified self-updates, and 5 display languages (`en`, `tr`, `fr`, `es`, `pt`).
+
+---
 
 ## Command Reference
 
-### TUI Dashboard
-
+### Dashboard
 ```bash
-intra                        # Launch full-screen TUI dashboard (in interactive TTY)
-intra dashboard              # Explicit subcommand (aliases: ui, tui)
-```
-
-### Profile & Student Lookup
-
-```bash
-intra me                     # Show your profile, logtime, level bar, evals, and skills
-intra user <login>           # Inspect another 42 student's profile
-intra search <query>         # Search students by login prefix (-c campus, -l static list)
-intra peers [project]        # Interactive teammate finder for campus group projects (--online, --solo-only, --plain)
-```
-
-### Projects & 42 Norm
-
-```bash
-intra project list           # List enrolled projects (--status active|finished, --all)
-intra project next           # List projects available for your campus & Holy Graph ring
-intra project info [slug]    # Show project description, XP, and Vogsphere repo details
-intra project clone [slug]   # Clone your Vogsphere repo (-p prints URL only)
-intra project register [slug]   # Register for a project in your ring (--open fallback)
-intra project unregister [slug] # Unregister from an active project (-y skips prompt)
-intra project retry [slug]   # Retry a finished project
-intra project subject [slug] # Open or download the project subject PDF
-intra project open [slug]    # Open the project page on 42 Intra
-intra norm                   # Download and open the official 42 Norm PDF (--lang fr)
-```
-
-### Evaluations
-
-```bash
-intra eval list              # List upcoming peer evaluations
-intra eval list --history    # List past evaluations with marks, flags, and comments
-intra eval clone [id|name]   # Clone an upcoming evaluation's Vogsphere repository
-```
-
-### Evaluation Slots
-
-```bash
-intra slot                   # Launch interactive 7-day Visual Slot Scheduler
-intra slot list              # List upcoming slots merged into blocks (--raw for 15m IDs)
-intra slot available [proj]  # Check open evaluation slots for an active project
-intra slot open 14:00-16:00  # Open a time window (auto-rolls to tomorrow if time passed)
-intra slot open +1h 2h       # Open 2h starting 1h from now (aligned to 15m)
-intra slot open tom 15:00-17:00 # Open slots tomorrow
-intra slot close             # Open Visual Slot Scheduler focused on your existing slots
-intra slot close 14:00-16:00 # Close free slots in a time range
-intra slot close --all -y    # Close all unbooked future slots
-```
-
-### Campus Events
-
-```bash
-intra event list             # List upcoming events for your campus & cursus (--mine, --all)
-intra event info [event]     # View event schedule, seats, location, and description
-intra event register [event] # Register for an upcoming campus event
-intra event unregister [event] # Cancel your event registration (-y skips prompt)
+intra                           # Launch the 5-tab interactive TUI dashboard
+intra dashboard                 # Explicit command (aliases: ui, tui)
 ```
 
 ### Campus Cluster Map
-
 ```bash
-intra cluster                # Launch interactive auto-fit cluster map (aliases: clusters, cl, map)
-intra cluster <login>        # Highlight and jump directly to a seated student (--find)
-intra cluster -c k1          # Focus or filter a specific cluster (e.g. k1, c2)
-intra cluster --plain        # Print static terminal-fitted cluster boxes (--no-tui)
+intra cluster                   # Open the responsive live cluster map (aliases: cl, map)
+intra cluster <login>           # Highlight and jump directly to a seated student
+intra cluster -c k1             # Focus or filter a specific cluster
+intra cluster --plain           # Print a static cluster map without TUI
 ```
 
-### Cache & Global Flags
-
+### Peer Finder (Group Projects)
 ```bash
-intra cache clear            # Clear locally cached API responses (~/.cache/42-cli)
+intra peers                     # Auto-detect your active group project and find teammates
+intra peers minishell           # Find campus teammates for a specific group project
+intra peers minishell --online  # Show only candidates currently seated in the cluster
+intra peers --solo-only         # Show only students who haven't created a team yet
+intra peers --plain             # Print a static list instead of opening the interactive view
+```
+*(Also available as `intra project peers [project]` or `intra pf [project]`.)*
+
+### Projects & 42 Norm
+```bash
+intra project list              # List your active and finished projects
+intra project next              # Show projects available in your Holy Graph ring
+intra project info [slug]       # View XP, description, objectives, and team repo
+intra project clone [slug]      # Clone your Vogsphere repository (-p prints URL only)
+intra project register [slug]   # Register for a project (or unregister / retry)
+intra project subject [slug]    # Download and open the project subject PDF
+intra norm                      # Download and open the official 42 Norm PDF (--lang fr)
 ```
 
-Global flags available on every command:
-- `--no-cache` — Bypass local response cache
-- `--json` — Output raw JSON where supported
-- `--debug` — Include technical error details
+### Evaluation Slots & Evaluations
+```bash
+intra slot                      # Open the interactive 7-day Visual Slot Scheduler
+intra slot open +1h 2h          # Open 2h of slots starting 1h from now
+intra slot open 14:00-16:00     # Open a time window (auto-rolls to tomorrow if passed)
+intra slot close --all -y       # Close all unbooked upcoming slots
+intra eval list                 # List upcoming evaluations (--history for past evals)
+intra eval clone [id|name]      # Clone an upcoming peer evaluation repository
+```
+
+### Campus Events
+```bash
+intra event list                # List upcoming campus events (--mine, --all)
+intra event register [event]    # Register for an upcoming campus event
+intra event unregister [event]  # Cancel your event registration (-y skips prompt)
+```
+
+### Profile & Search
+```bash
+intra me                        # Show your profile, logtime, level, evals, and skills
+intra user <login>              # Inspect another student's profile
+intra search <query>            # Search students by login prefix (-c campus)
+```
+
+### Settings, Updates & Global Flags
+```bash
+intra update                    # Check for and install the latest release (--check, -y)
+intra lang                      # Choose display language (en, tr, fr, es, pt)
+intra auth status --verify      # Check saved session status
+intra auth logout               # Sign out (--all also removes saved config)
+intra cache clear               # Clear local API cache (~/.cache/42-cli)
+```
+
+Global flags available on every command: `--no-cache` · `--json` · `--debug`
+
+---
 
 ## TUI Keyboard Shortcuts
 
 | Key | Action |
-| --- | --- |
-| `1`–`4` / `Tab` / `←` `→` | Switch between Profile, Projects, Evals & Slots, Events |
-| `↑` `↓` / `j` `k` | Move selection or scroll |
-| `/` | Live search (Projects & Events tabs) |
-| `f` | Cycle project filter (`All` / `Active` / `Finished`) |
-| `h` | Toggle upcoming / past evaluations |
-| `Enter` / `Space` | Register or unregister for selected event |
-| `o` | Open active profile, project, or event in browser |
-| `r` | Refresh current tab |
-| `?` | Toggle keyboard shortcut help |
-| `q` / `Ctrl+C` | Quit |
+| :--- | :--- |
+| `Tab` / `1`–`5` | Switch between Profile, Projects, Evals & Slots, Events, Cluster |
+| `↑` `↓` `←` `→` / `h` `j` `k` `l` | Navigate lists, scroll, or move across the cluster desk grid |
+| `PgUp` / `PgDn` / `[` `]` | Switch sub-clusters on the Cluster tab |
+| `z` / `+` `-` | Cycle cluster zoom density (`auto`, `normal`, `compact`, `mini`, `micro`) |
+| `m` / `Home` | Jump to your own desk on the Cluster tab |
+| `/` · `f` · `h` | Search (Projects/Events) · Filter projects · Toggle eval history |
+| `Enter` | Inspect profile (Cluster/Peers) or join/leave selected event |
+| `o` | Open active profile, project, event, or student in your browser |
+| `r` | Refresh current view |
+| `?` · `q` | Toggle help · Quit |
 
-Inside the `intra slot` visual scheduler: `Space` toggles 15m, `1` toggles 1h, `2` toggles 2h, `←`/`→` switches days, `Enter`/`s` applies changes, `Esc`/`q` cancels.
+---
 
 ## Related Projects
 
@@ -183,7 +158,7 @@ Inside the `intra slot` visual scheduler: `Space` toggles 15m, `1` toggles 1h, `
 
 ## Contributing
 
-Contributions, bug reports, and translations are welcome. Feel free to open an issue or submit a pull request.
+Feedback, bug reports, ideas, and translations are always welcome — feel free to open an issue or pull request.
 
 ## Author
 

@@ -1,24 +1,18 @@
-[English](../../README.md) | [Türkçe](./README.tr.md) | [Français](./README.fr.md) | **Español** | [Português](./README.pt.md)
+[English](../../README.md) | [Türkçe](README.tr.md) | [Français](README.fr.md) | **Español** | [Português](README.pt.md)
 
 # 42-cli
 
-`42-cli` lleva la **Intra de 42** a tu terminal mediante el comando `intra`. Inspirado en `gh`, combina flujos rápidos por CLI con un panel interactivo ASCII/TUI a pantalla completa para consultar tu perfil, gestionar proyectos del campus, abrir o cerrar slots de evaluación, clonar repositorios Vogsphere y apuntarte a eventos sin esperar al navegador.
+`42-cli` trae la **Intra de 42 School** directamente a tu terminal mediante el comando `intra`. Ya sea que quieras ver los clusters de tu campus, encontrar compañeros para un proyecto grupal, gestionar slots de evaluación o clonar un repositorio de Vogsphere, todo está a un comando corto de distancia — sin saltar entre pestañas del navegador.
 
-## Funcionalidades
+> *`42-cli` es un proyecto comunitario no oficial hecho por estudiantes y no está afiliado ni mantenido por 42 School.*
 
-- **Panel TUI a pantalla completa (`intra` / `intra dashboard`):** Interfaz de 4 pestañas compatible con terminales transparentes (`AdaptiveColor`), banner ASCII `42`, **mapa de calor ASCII de logtime**, explorador de proyectos, vista de evaluaciones & slots y registro en eventos del campus.
-- **Soporte global de campus y anillos de Holy Graph (`intra project`):** Distingue los recorridos `42next` y `42cursus` clásico en cualquier campus de 42, filtra registros disponibles según tu anillo actual del Holy Graph, abre selectores interactivos con flechas cuando no pasas argumentos, clona repositorios Vogsphere de forma segura y explica claramente los motivos de bloqueo al registrarte.
-- **Planificador visual de slots y atajos rápidos (`intra slot`):** Cuadrícula interactiva de 7 días en bloques de 15 minutos (`1` alterna 1h, `2` alterna 2h, `Space` alterna 15 min) junto con comandos breves como `intra slot open 14:00-16:00`, `intra slot open +1h 2h` e `intra slot close --all`.
-- **Evaluaciones entre pares (`intra eval`):** Lista evaluaciones próximas o pasadas con notas, flags y comentarios, y clona los repositorios Vogsphere a evaluar.
-- **Eventos del campus (`intra event`):** Explora eventos filtrados por tu cursus, consulta plazas y gestiona tu inscripción desde la terminal.
-- **Búsqueda de estudiantes y Norma 42 (`intra search`, `intra user`, `intra norm`):** Busca estudiantes por prefijo de login (global o en tu campus) y descarga/cachea el PDF oficial de la Norma 42 y los subjects de proyectos.
-- **Listo para los ordenadores del campus 42 (sin `sudo`):** Genera un binario estático `CGO_ENABLED=0` en `~/.local/bin/intra`, limita las peticiones a `1.5 req/s` (por debajo del límite de `2 req/s` de la Intra), guarda caché en `~/.cache/42-cli/` y protege los tokens OAuth2 en `~/.config/42-cli/` con permisos `0600`.
+---
 
-## Instalación (sin `sudo`)
+## Inicio rápido
 
-### Instalador de binario precompilado (Recomendado para clusters 42)
+### 1. Instalar (Sin `sudo`)
 
-No requiere Go ni `sudo` — descarga un binario estático ligero (~10 MB) para Linux/macOS (`amd64`/`arm64`) con verificación SHA256 y lo instala en `~/.local/bin/intra`:
+Funciona directamente en los equipos de los clusters de 42 (Linux y macOS, `amd64`/`arm64`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/emreakdik/42-cli/main/scripts/install.sh | sh
@@ -30,142 +24,133 @@ Asegúrate de incluir `~/.local/bin` en tu `PATH` (`~/.zshrc` o `~/.bashrc`):
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-### Desde el código fuente
+<details>
+<summary>Otras opciones de instalación (desde el código fuente o con Go)</summary>
 
 ```bash
-git clone https://github.com/emreakdik/42-cli.git
-cd 42-cli
-make install
-```
+# Desde el código fuente
+git clone https://github.com/emreakdik/42-cli.git && cd 42-cli && make install
 
-Esto compila un binario estático y lo instala en `~/.local/bin/intra` (puedes cambiar la ruta con `INSTALL_DIR=/ruta/personalizada make install`). Si Go no está instalado, `make install` descarga automáticamente el binario precompilado.
-
-### Con Go
-
-```bash
+# O con Go
 go install github.com/emreakdik/42-cli/cmd/intra@latest
 ```
 
-Asegúrate de que `$(go env GOPATH)/bin` esté en tu `PATH`.
+</details>
 
-## Inicio rápido (Configuración OAuth2 de Intra 42)
-
-1. Abre [Aplicaciones OAuth de Intra 42](https://profile.intra.42.fr/oauth/applications) y crea una aplicación.
-2. Configura **Redirect URI** como `http://localhost:8080/callback`.
-3. Inicia sesión desde tu terminal:
+### 2. Iniciar sesión (Un clic)
 
 ```bash
 intra auth login
 ```
 
-Introduce tu Client UID y Client Secret cuando se te soliciten (se guardan localmente con permisos `0600`). Tu navegador se abrirá para autorizar los permisos `public`, `projects` y `profile`.
+Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear una aplicación OAuth manualmente. Tus tokens se guardan localmente con permisos `0600`.
 
-Otros comandos de sesión:
+> ¿Prefieres usar tu propia aplicación OAuth de 42? Ejecuta `intra auth login --custom` cuando quieras.
 
-```bash
-intra auth status --verify   # Comprobar configuración guardada y verificar el token
-intra auth logout            # Eliminar tokens guardados (--all también elimina la config)
-```
+---
+
+## Lo más destacado
+
+- **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 5 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus y mapa de clusters en vivo.
+- **Mapa de clusters en vivo (`intra cluster`):** Mira quién está conectado y en qué puesto de tu campus. Se adapta automáticamente al tamaño de tu terminal, resalta tu puesto y a tus amigos, muestra tarjetas detalladas con `Enter` y abre perfiles en Intra con `o`.
+- **Buscador de compañeros (`intra peers`):** ¿Buscas equipo para un proyecto grupal? Lista a los estudiantes de tu campus inscritos en el mismo proyecto que siguen buscando equipo o tienen un equipo abierto — mostrando primero a quienes están sentados ahora en el cluster. Pulsa `Enter` para ver el perfil o `o` para abrirlo en Intra.
+- **Proyectos, Holy Graph y Norma 42 (`intra project`, `intra norm`):** Consulta tus proyectos activos, descubre qué sigue en tu anillo del Holy Graph (`42next` y `42cursus`), clona repositorios Vogsphere, abre enunciados y el PDF oficial de la Norma 42.
+- **Planificador visual de slots y evaluaciones (`intra slot`, `intra eval`):** Abre o cierra slots en una cuadrícula interactiva de 7 días — o usa atajos como `intra slot open +1h 2h` — y clona repos de evaluación en un paso.
+- **Eventos del campus y búsqueda (`intra event`, `intra search`, `intra me`):** Apúntate a eventos del campus, revisa tu perfil o busca compañeros por prefijo de login.
+- **Pensado para clusters y autoactualizable (`intra update`, `intra lang`):** Binario estático único, reintentos inteligentes con indicador de carga suave cuando Intra va lento, actualización automática verificada con SHA256 y 5 idiomas (`en`, `tr`, `fr`, `es`, `pt`).
+
+---
 
 ## Referencia de comandos
 
 ### Panel TUI
-
 ```bash
-intra                        # Abrir el panel TUI a pantalla completa (terminal interactiva)
-intra dashboard              # Subcomando explícito (alias: ui, tui)
+intra                           # Iniciar el panel TUI interactivo de 5 pestañas
+intra dashboard                 # Comando explícito (alias: ui, tui)
 ```
 
-### Perfil y búsqueda de estudiantes
-
+### Mapa de clusters
 ```bash
-intra me                     # Mostrar tu perfil, logtime, barra de nivel, evals y skills
-intra user <login>           # Ver el perfil de otro estudiante de 42
-intra search <consulta>      # Buscar por prefijo de login (-c campus, -l lista estática)
+intra cluster                   # Abrir el mapa interactivo de clusters (alias: cl, map)
+intra cluster <login>           # Resaltar y saltar directamente a un estudiante conectado
+intra cluster -c k1             # Enfocar o filtrar un cluster específico
+intra cluster --plain           # Imprimir un mapa estático sin TUI
 ```
+
+### Peer Finder (Proyectos en grupo)
+```bash
+intra peers                     # Detectar tu proyecto grupal activo y buscar compañeros
+intra peers minishell           # Buscar compañeros en tu campus para un proyecto específico
+intra peers minishell --online  # Mostrar solo candidatos sentados ahora en el cluster
+intra peers --solo-only         # Mostrar solo estudiantes que aún no tienen equipo
+intra peers --plain             # Imprimir lista estática sin vista interactiva
+```
+*(También disponible como `intra project peers [proyecto]` o `intra pf [proyecto]`.)*
 
 ### Proyectos y Norma 42
-
 ```bash
-intra project list           # Listar proyectos inscritos (--status active|finished, --all)
-intra project next           # Listar proyectos disponibles en tu campus y anillo Holy Graph
-intra project info [slug]    # Ver descripción, XP y repositorio Vogsphere
-intra project clone [slug]   # Clonar tu repositorio Vogsphere (-p solo imprime la URL)
-intra project register [slug]   # Registrarse en un proyecto de tu anillo (--open como respaldo)
-intra project unregister [slug] # Cancelar registro en un proyecto activo (-y omite confirmación)
-intra project retry [slug]   # Reintentar un proyecto finalizado
-intra project subject [slug] # Abrir o descargar el PDF del subject
-intra project open [slug]    # Abrir la página del proyecto en Intra 42
-intra norm                   # Descargar y abrir el PDF oficial de la Norma 42 (--lang fr)
+intra project list              # Listar tus proyectos activos y terminados
+intra project next              # Ver proyectos disponibles en tu anillo del Holy Graph
+intra project info [slug]       # Ver XP, descripción, objetivos y repo del equipo
+intra project clone [slug]      # Clonar tu repositorio Vogsphere (-p muestra solo la URL)
+intra project register [slug]   # Registrarse en un proyecto (o unregister / retry)
+intra project subject [slug]    # Descargar y abrir el PDF del enunciado
+intra norm                      # Descargar y abrir el PDF oficial de la Norma 42 (--lang fr)
 ```
 
-### Evaluaciones
-
+### Slots y evaluaciones
 ```bash
-intra eval list              # Listar próximas evaluaciones
-intra eval list --history    # Listar evaluaciones pasadas con notas, flags y comentarios
-intra eval clone [id|nombre] # Clonar el repositorio Vogsphere de una próxima evaluación
-```
-
-### Slots de evaluación
-
-```bash
-intra slot                   # Abrir el planificador visual de 7 días
-intra slot list              # Listar próximos slots agrupados en bloques (--raw para IDs de 15m)
-intra slot available [proy]  # Ver slots abiertos para un proyecto activo
-intra slot open 14:00-16:00  # Abrir una franja horaria (pasa a mañana si la hora ya pasó)
-intra slot open +1h 2h       # Abrir 2h empezando dentro de 1h (alineado a 15 min)
-intra slot open tom 15:00-17:00 # Abrir slots para mañana
-intra slot close             # Abrir el planificador enfocado en tus slots existentes
-intra slot close 14:00-16:00 # Cerrar slots libres en un rango horario
-intra slot close --all -y    # Cerrar todos los slots libres futuros
+intra slot                      # Abrir el planificador visual interactivo de 7 días
+intra slot open +1h 2h          # Abrir 2h de slots empezando en 1h
+intra slot open 14:00-16:00     # Abrir un rango horario
+intra slot close --all -y       # Cerrar todos los slots libres futuros
+intra eval list                 # Listar evaluaciones próximas (--history para historial)
+intra eval clone [id|nombre]    # Clonar el repo de una evaluación próxima
 ```
 
 ### Eventos del campus
-
 ```bash
-intra event list             # Listar eventos del campus y cursus (--mine, --all)
-intra event info [evento]    # Ver horario, plazas, ubicación y descripción
-intra event register [evento]   # Registrarse en un próximo evento del campus
-intra event unregister [evento] # Cancelar tu registro en un evento (-y omite confirmación)
+intra event list                # Listar próximos eventos del campus (--mine, --all)
+intra event register [evento]   # Inscribirse en un evento del campus
+intra event unregister [evento] # Cancelar tu registro (-y omite confirmación)
 ```
 
-### Mapa de Clusters
-
+### Perfil y búsqueda
 ```bash
-intra cluster                # Abrir el mapa interactivo de clusters (alias: clusters, cl, map)
-intra cluster <login>        # Resaltar y saltar a un estudiante activo (--find)
-intra cluster -c k1          # Enfocar o filtrar un cluster específico (ej. k1, c2)
-intra cluster --plain        # Imprimir cajas estáticas ajustadas al terminal (--no-tui)
+intra me                        # Ver tu perfil, logtime, nivel, evaluaciones y habilidades
+intra user <login>              # Inspeccionar el perfil de otro estudiante
+intra search <consulta>         # Buscar estudiantes por prefijo de login (-c campus)
 ```
 
-### Caché y flags globales
-
+### Ajustes, actualizaciones y flags globales
 ```bash
-intra cache clear            # Limpiar las respuestas cacheadas en ~/.cache/42-cli
+intra update                    # Comprobar e instalar la última versión (--check, -y)
+intra lang                      # Elegir idioma de visualización (en, tr, fr, es, pt)
+intra auth status --verify      # Comprobar el estado de la sesión guardada
+intra auth logout               # Cerrar sesión (--all borra también la configuración)
+intra cache clear               # Limpiar caché local de la API (~/.cache/42-cli)
 ```
 
-Flags globales disponibles en todos los comandos:
-- `--no-cache` — Omitir la caché local
-- `--json` — Salida JSON sin formato donde esté soportado
-- `--debug` — Mostrar detalles técnicos si ocurre un error
+Flags globales disponibles en todos los comandos: `--no-cache` · `--json` · `--debug`
+
+---
 
 ## Atajos de teclado del TUI
 
 | Tecla | Acción |
-| --- | --- |
-| `1`–`4` / `Tab` / `←` `→` | Cambiar entre Perfil, Proyectos, Evals & Slots y Eventos |
-| `↑` `↓` / `j` `k` | Mover selección o desplazarse |
-| `/` | Búsqueda en vivo (pestañas Proyectos y Eventos) |
-| `f` | Cambiar filtro de proyectos (`All` / `Active` / `Finished`) |
-| `h` | Alternar evaluaciones próximas / historial |
-| `Enter` / `Space` | Registrarse o cancelar registro en el evento seleccionado |
-| `o` | Abrir perfil, proyecto o evento activo en el navegador |
-| `r` | Actualizar pestaña actual |
-| `?` | Mostrar / ocultar ayuda de teclado |
-| `q` / `Ctrl+C` | Salir |
+| :--- | :--- |
+| `Tab` / `1`–`5` | Cambiar entre Perfil, Proyectos, Evals & Slots, Eventos y Clusters |
+| `↑` `↓` `←` `→` / `h` `j` `k` `l` | Navegar listas, desplazar o moverse por la cuadrícula del cluster |
+| `PgUp` / `PgDn` / `[` `]` | Cambiar de sub-cluster en la pestaña Clusters |
+| `z` / `+` `-` | Cambiar densidad del cluster (`auto`, `normal`, `compact`, `mini`, `micro`) |
+| `m` / `Home` | Ir directo a tu puesto en la pestaña Clusters |
+| `/` · `f` · `h` | Buscar (Proyectos/Eventos) · Filtrar proyectos · Historial de evals |
+| `Enter` | Ver perfil (Clusters/Peers) o inscribirse/cancelar evento |
+| `o` | Abrir perfil, proyecto, evento o estudiante en tu navegador |
+| `r` | Actualizar la vista actual |
+| `?` · `q` | Ayuda · Salir |
 
-Dentro del planificador `intra slot`: `Space` alterna 15 min, `1` alterna 1h, `2` alterna 2h, `←`/`→` cambia de día, `Enter`/`s` guarda cambios, `Esc`/`q` cancela.
+---
 
 ## Proyectos relacionados
 
@@ -173,7 +158,7 @@ Dentro del planificador `intra slot`: `Space` alterna 15 min, `1` alterna 1h, `2
 
 ## Contribuir
 
-Las contribuciones, reportes de errores y traducciones son bienvenidos. No dudes en abrir un issue o enviar una pull request.
+Comentarios, reportes de errores, ideas y traducciones son siempre bienvenidos — abre un issue o envía un pull request.
 
 ## Autor
 
@@ -181,4 +166,4 @@ Creado por **[Emre Akdik](https://github.com/emreakdik)** (`@emreakdik`).
 
 ## Licencia
 
-Copyright (c) 2026 Emre Akdik — Todos los derechos reservados. Se permite el uso personal, no comercial y las Pull Requests a este repositorio; queda prohibida la redistribución, el cambio de marca y el uso comercial sin permiso por escrito. Consulta [LICENSE](../../LICENSE) para más detalles.
+Copyright (c) 2026 Emre Akdik — Todos los derechos reservados. Se permite el uso personal no comercial y enviar Pull Requests a este repositorio; queda prohibida la redistribución, el cambio de marca y el uso comercial sin permiso por escrito. Consulta [LICENSE](../../LICENSE).
