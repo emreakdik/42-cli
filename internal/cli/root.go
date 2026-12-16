@@ -145,6 +145,9 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 			}
 			return cmd.Help()
 		},
+		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
+			maybePromptAutoUpdate(cmd, opts)
+		},
 	}
 
 	cmd.PersistentFlags().BoolVar(&opts.noCache, "no-cache", false, i18n.T("root.flag.no_cache"))
@@ -182,6 +185,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	addGrouped(groupSystem, newAuthCmd())
 	addGrouped(groupSystem, newLangCmd())
 	addGrouped(groupSystem, newCacheCmd())
+	addGrouped(groupSystem, newUpdateCmd(opts))
 
 	installStyledHelp(cmd)
 

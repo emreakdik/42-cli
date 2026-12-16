@@ -157,10 +157,12 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	me, err := apiClient.GetMe(verifyCtx)
 	if err != nil {
 		fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.logged_in_no_me", store.TokenPath(), err))
+		maybeShowFirstAuthStarReminder(out)
 		return nil
 	}
 
 	fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.logged_in", me.Login, me.DisplayName))
+	maybeShowFirstAuthStarReminder(out)
 	return nil
 }
 
