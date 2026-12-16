@@ -1,23 +1,39 @@
 const FT_API_BASE = "https://api.intra.42.fr";
 const OAUTH_SCOPES = "public projects profile";
+const UPSTREAM_TIMEOUT_MS = 8000;
+const REVALIDATE_LOCK_MS = 10000;
 
 // Strict allowlist of shared, non-personal GET endpoints eligible for Cloudflare edge caching.
+// Each route defines a fresh TTL and a stale-while-revalidate (swr) window in seconds.
 // Personal endpoints (/v2/me, /v2/me/slots, etc.) and all mutations are never accepted here.
 const CACHEABLE_ROUTES = [
-  { pattern: /^\/v2\/campus\/\d+\/locations$/, ttl: 25 },
-  { pattern: /^\/v2\/projects\/\d+\/projects_users$/, ttl: 45 },
-  { pattern: /^\/v2\/campus\/\d+\/events$/, ttl: 120 },
-  { pattern: /^\/v2\/projects\/[^/]+$/, ttl: 600 },
-  { pattern: /^\/v2\/cursus\/\d+\/projects$/, ttl: 1800 },
-  { pattern: /^\/v2\/project_data$/, ttl: 1800 },
+  { name: "campus_locations", pattern: /^\/v2\/campus\/\d+\/locations$/, ttl: 25, swr: 60 },
+  { name: "project_peers", pattern: /^\/v2\/projects\/\d+\/projects_users$/, ttl: 45, swr: 120 },
+  { name: "campus_events", pattern: /^\/v2\/campus\/\d+\/events$/, ttl: 120, swr: 300 },
+  { name: "project_detail", pattern: /^\/v2\/projects\/[^/]+$/, ttl: 600, swr: 1800 },
+  { name: "cursus_projects", pattern: /^\/v2\/cursus\/\d+\/projects$/, ttl: 1800, swr: 3600 },
+  { name: "project_data", pattern: /^\/v2\/project_data$/, ttl: 1800, swr: 3600 },
 ];
+
+// Stores only plain epoch timestamps (never I/O objects or Promises) to prevent duplicate
+// background SWR refreshes from firing simultaneously within the same Worker isolate.
+const revalidateTimestamps = new Map();
 
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
-    if (request.method === "GET" && url.pathname === "/health") {
-      return jsonResponse({ ok: true, service: "42-cli-broker" }, 200);
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/health") {
+      const body = request.method === "HEAD"
+        ? null
+        : JSON.stringify({ ok: true, service: "42-cli-broker", configured: !missingOAuthSecrets(env) });
+      return new Response(body, {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      });
     }
 
     if (request.method === "GET" && url.pathname === "/auth/login") {
@@ -112,9 +128,10 @@ async function handleAuthCallback(url, env) {
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
-      "User-Agent": "42-cli-broker/1.0",
+      "User-Agent": "42-cli-broker/1.1",
     },
     body: form.toString(),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   if (!tokenResp.ok) {
@@ -127,8 +144,6 @@ async function handleAuthCallback(url, env) {
     return htmlError("42 Intra did not return an access token.", 502);
   }
 
-  // Deliver tokens to the student's local CLI via auto-submitting POST form to 127.0.0.1
-  // so tokens never appear in URL query strings or browser history.
   const localCallback = `http://127.0.0.1:${payload.port}/callback`;
   const html = `<!doctype html>
 <html>
@@ -189,9 +204,10 @@ async function handleAuthRefresh(request, env) {
     headers: {
       "Content-Type": "application/x-www-form-urlencoded",
       Accept: "application/json",
-      "User-Agent": "42-cli-broker/1.0",
+      "User-Agent": "42-cli-broker/1.1",
     },
     body: form.toString(),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   const raw = await resp.text();
@@ -204,69 +220,137 @@ async function handleAuthRefresh(request, env) {
   });
 }
 
-async function handleCachedProxy(request, url, ctx) {
-  const authHeader = (request.headers.get("Authorization") || "").trim();
-  if (!authHeader.startsWith("Bearer ") || authHeader.length < 16) {
-    return jsonResponse({ error: "unauthorized" }, 401);
+function shouldStartRevalidate(key, nowMs) {
+  const prev = revalidateTimestamps.get(key) || 0;
+  if (nowMs - prev < REVALIDATE_LOCK_MS) {
+    return false;
   }
-
-  const apiPath = url.pathname.slice("/cache".length); // "/v2/..."
-  const matchedRoute = CACHEABLE_ROUTES.find((r) => r.pattern.test(apiPath));
-  if (!matchedRoute) {
-    return jsonResponse({ error: "route_not_cacheable" }, 403);
+  if (revalidateTimestamps.size > 500) {
+    revalidateTimestamps.clear();
   }
+  revalidateTimestamps.set(key, nowMs);
+  return true;
+}
 
-  // Canonicalize query params for high cache hit ratio across clients.
-  const sortedParams = new URLSearchParams(url.searchParams);
-  sortedParams.sort();
-  const qs = sortedParams.toString();
-  const upstreamURL = `${FT_API_BASE}${apiPath}${qs ? "?" + qs : ""}`;
-
-  // Cache key uses only the canonical public URL (never includes caller Authorization).
-  const cache = caches.default;
-  const cacheKey = new Request(upstreamURL, { method: "GET" });
-
-  const bypassCache = request.headers.get("X-No-Cache") === "1";
-  if (!bypassCache) {
-    const cached = await cache.match(cacheKey);
-    if (cached) {
-      const hitResp = new Response(cached.body, cached);
-      hitResp.headers.set("X-Cache", "HIT");
-      return hitResp;
-    }
-  }
-
+async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route) {
   const upstreamResp = await fetch(upstreamURL, {
     method: "GET",
     headers: {
       Authorization: authHeader,
       Accept: "application/json",
-      "User-Agent": "42-cli-broker/1.0",
+      "User-Agent": "42-cli-broker/1.1",
     },
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
   });
 
   if (!upstreamResp.ok) {
-    return new Response(upstreamResp.body, {
-      status: upstreamResp.status,
+    return { ok: false, status: upstreamResp.status, resp: upstreamResp };
+  }
+
+  const bodyBytes = await upstreamResp.arrayBuffer();
+  const totalAge = route.ttl + route.swr;
+  const headers = {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": `public, max-age=${totalAge}`,
+    "X-Cached-At": String(Date.now()),
+  };
+  await cache.put(cacheKey, new Response(bodyBytes, { status: 200, headers }));
+  return { ok: true, status: 200, bodyBytes, headers };
+}
+
+async function handleCachedProxy(request, url, ctx) {
+  const startedAt = Date.now();
+  const authHeader = (request.headers.get("Authorization") || "").trim();
+  if (!authHeader.startsWith("Bearer ") || authHeader.length < 16) {
+    return jsonResponse({ error: "unauthorized" }, 401);
+  }
+
+  const apiPath = url.pathname.slice("/cache".length);
+  const route = CACHEABLE_ROUTES.find((r) => r.pattern.test(apiPath));
+  if (!route) {
+    return jsonResponse({ error: "route_not_cacheable" }, 403);
+  }
+
+  const sortedParams = new URLSearchParams(url.searchParams);
+  sortedParams.sort();
+  const qs = sortedParams.toString();
+  const upstreamURL = `${FT_API_BASE}${apiPath}${qs ? "?" + qs : ""}`;
+
+  const cache = caches.default;
+  const cacheKey = new Request(upstreamURL, { method: "GET" });
+  const bypassCache = request.headers.get("X-No-Cache") === "1";
+
+  let cached = null;
+  if (!bypassCache) {
+    cached = await cache.match(cacheKey);
+  }
+
+  if (cached) {
+    const cachedAt = Number.parseInt(cached.headers.get("X-Cached-At") || "0", 10);
+    const ageSec = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : 0;
+
+    if (ageSec <= route.ttl) {
+      const hitResp = new Response(cached.body, cached);
+      hitResp.headers.set("X-Cache", "HIT");
+      console.log(JSON.stringify({ event: "cache", status: "HIT", route: route.name, ms: Date.now() - startedAt }));
+      return hitResp;
+    }
+
+    // Within SWR window: return stale immediately and refresh once in background.
+    if (shouldStartRevalidate(upstreamURL, Date.now())) {
+      ctx.waitUntil(
+        fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route)
+          .catch((err) => {
+            console.error(JSON.stringify({ event: "swr_refresh_failed", route: route.name, err: String(err) }));
+          }),
+      );
+    }
+    const staleResp = new Response(cached.body, cached);
+    staleResp.headers.set("X-Cache", "STALE");
+    console.log(JSON.stringify({ event: "cache", status: "STALE", route: route.name, ms: Date.now() - startedAt }));
+    return staleResp;
+  }
+
+  // Cache miss (or explicit X-No-Cache): fetch upstream with timeout and stale-if-error fallback.
+  try {
+    const res = await fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route);
+    if (res.ok) {
+      const missResp = new Response(res.bodyBytes, { status: 200, headers: res.headers });
+      missResp.headers.set("X-Cache", "MISS");
+      console.log(JSON.stringify({ event: "cache", status: "MISS", route: route.name, ms: Date.now() - startedAt }));
+      return missResp;
+    }
+
+    // If upstream returned 429/5xx during a forced refresh, serve any cached copy if present.
+    if (bypassCache && (res.status === 429 || res.status >= 500)) {
+      const fallback = await cache.match(cacheKey);
+      if (fallback) {
+        const fbResp = new Response(fallback.body, fallback);
+        fbResp.headers.set("X-Cache", "STALE-IF-ERROR");
+        console.log(JSON.stringify({ event: "cache", status: "STALE-IF-ERROR", route: route.name, upstream: res.status, ms: Date.now() - startedAt }));
+        return fbResp;
+      }
+    }
+
+    console.log(JSON.stringify({ event: "cache", status: "BYPASS", route: route.name, upstream: res.status, ms: Date.now() - startedAt }));
+    return new Response(res.resp.body, {
+      status: res.status,
       headers: {
-        "Content-Type": upstreamResp.headers.get("Content-Type") || "application/json",
+        "Content-Type": res.resp.headers.get("Content-Type") || "application/json",
         "Cache-Control": "no-store",
         "X-Cache": "BYPASS",
       },
     });
+  } catch (err) {
+    console.error(JSON.stringify({ event: "upstream_error", route: route.name, err: String(err) }));
+    const fallback = await cache.match(cacheKey);
+    if (fallback) {
+      const fbResp = new Response(fallback.body, fallback);
+      fbResp.headers.set("X-Cache", "STALE-IF-ERROR");
+      return fbResp;
+    }
+    return jsonResponse({ error: "upstream_unavailable" }, 502);
   }
-
-  const bodyBytes = await upstreamResp.arrayBuffer();
-  const cacheHeaders = {
-    "Content-Type": "application/json; charset=utf-8",
-    "Cache-Control": `public, max-age=${matchedRoute.ttl}`,
-  };
-  const toCache = new Response(bodyBytes, { status: 200, headers: cacheHeaders });
-  ctx.waitUntil(cache.put(cacheKey, toCache.clone()));
-
-  const clientResp = new Response(bodyBytes, { status: 200, headers: cacheHeaders });
-  clientResp.headers.set("X-Cache", "MISS");
-  return clientResp;
 }
 
 async function importHMACKey(secret) {
