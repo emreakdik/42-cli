@@ -130,6 +130,15 @@ intra event register [événement]   # S'inscrire à un événement à venir
 intra event unregister [événement] # Annuler son inscription (-y sans confirmation)
 ```
 
+### Carte des Clusters
+
+```bash
+intra cluster                # Ouvrir la carte interactive des clusters (alias : clusters, cl, map)
+intra cluster <login>        # Mettre en évidence et trouver un étudiant actif (--find)
+intra cluster -c k1          # Cibler ou filtrer un cluster précis (ex. k1, c2)
+intra cluster --plain        # Afficher la grille statique dans le terminal (--no-tui)
+```
+
 ### Cache & Options globales
 
 ```bash

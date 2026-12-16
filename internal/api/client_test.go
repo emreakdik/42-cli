@@ -612,3 +612,79 @@ func TestClientPhase3EvaluationsSlotsEvents(t *testing.T) {
 		t.Fatalf("expected events_users cache invalidation after UnregisterEvent, got count=%d err=%v", eventUserFetchCount.Load(), err)
 	}
 }
+
+func TestClientGetCampusActiveLocations(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/campus/50/locations" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("filter[active]") != "true" {
+			http.Error(w, "expected filter[active]=true", http.StatusBadRequest)
+			return
+		}
+		hits.Add(1)
+		page := r.URL.Query().Get("page[number]")
+		if page == "1" {
+			batch := make([]Location, 100)
+			for i := range batch {
+				batch[i] = Location{
+					ID:       i + 1,
+					Host:     "k1m1s" + strconv.Itoa(i+1),
+					CampusID: 50,
+					User:     LocationUser{ID: i + 100, Login: "user" + strconv.Itoa(i+1)},
+				}
+			}
+			_ = json.NewEncoder(w).Encode(batch)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]Location{
+			{ID: 101, Host: "k2m1s1", CampusID: 50, User: LocationUser{ID: 201, Login: "eakdik"}},
+		})
+	}))
+	defer srv.Close()
+
+	fc := cache.NewFileCache(filepath.Join(t.TempDir(), "cache"))
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(fc),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	ctx := context.Background()
+	if _, err := cl.GetCampusActiveLocations(ctx, 0); err == nil {
+		t.Fatal("expected error for non-positive campus id")
+	}
+
+	locs, err := cl.GetCampusActiveLocations(ctx, 50)
+	if err != nil {
+		t.Fatalf("GetCampusActiveLocations failed: %v", err)
+	}
+	if len(locs) != 101 || locs[100].User.Login != "eakdik" {
+		t.Fatalf("unexpected locations len=%d last=%+v", len(locs), locs[len(locs)-1])
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 paginated HTTP calls, got %d", hits.Load())
+	}
+
+	// Second call hits cache (no extra HTTP requests).
+	locsCached, err := cl.GetCampusActiveLocations(ctx, 50)
+	if err != nil || len(locsCached) != 101 {
+		t.Fatalf("cached GetCampusActiveLocations failed: len=%d err=%v", len(locsCached), err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected cached read without extra HTTP calls, got %d", hits.Load())
+	}
+
+	// Invalidation forces fresh paginated fetch.
+	cl.InvalidateCampusLocationsCache(50)
+	if _, err := cl.GetCampusActiveLocations(ctx, 50); err != nil {
+		t.Fatalf("post-invalidation GetCampusActiveLocations failed: %v", err)
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("expected 4 total HTTP calls after invalidation, got %d", hits.Load())
+	}
+}

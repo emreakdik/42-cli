@@ -29,16 +29,17 @@ const (
 	maxRetryAfterDelay = 10 * time.Second
 	maxResponseBytes   = 32 << 20 // 32 MB safety cap for large paginated lists
 
-	ttlProfile        = 2 * time.Minute
-	ttlCoalitions     = 10 * time.Minute
-	ttlLocationStats  = 5 * time.Minute
-	ttlEvaluations    = 1 * time.Minute
-	ttlProject        = 10 * time.Minute
-	ttlTeams          = 1 * time.Minute
-	ttlSlots          = 1 * time.Minute
-	ttlEvents         = 2 * time.Minute
-	ttlCursusProjects = 15 * time.Minute
-	ttlGraphData      = 60 * time.Minute
+	ttlProfile         = 2 * time.Minute
+	ttlCoalitions      = 10 * time.Minute
+	ttlLocationStats   = 5 * time.Minute
+	ttlEvaluations     = 1 * time.Minute
+	ttlProject         = 10 * time.Minute
+	ttlTeams           = 1 * time.Minute
+	ttlSlots           = 1 * time.Minute
+	ttlEvents          = 2 * time.Minute
+	ttlCursusProjects  = 15 * time.Minute
+	ttlGraphData       = 60 * time.Minute
+	ttlActiveLocations = 30 * time.Second
 )
 
 var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
@@ -289,6 +290,53 @@ func (c *Client) DeleteSlot(ctx context.Context, slotID int) error {
 	}
 	c.InvalidateCache("/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100")
 	return nil
+}
+
+// GetCampusActiveLocations fetches all currently active workstation sessions for a campus
+// via GET /v2/campus/:id/locations?filter[active]=true.
+func (c *Client) GetCampusActiveLocations(ctx context.Context, campusID int) ([]Location, error) {
+	if campusID <= 0 {
+		return nil, errors.New("campus id must be positive")
+	}
+
+	cacheKey := c.campusActiveLocationsCacheKey(campusID)
+	var all []Location
+	if c.cache != nil && !c.noCache {
+		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
+			return all, nil
+		}
+	}
+
+	const pageSize = 100
+	const maxPages = 10
+	for page := 1; page <= maxPages; page++ {
+		path := fmt.Sprintf("/v2/campus/%d/locations?filter[active]=true&sort=host&page[size]=%d&page[number]=%d", campusID, pageSize, page)
+		var batch []Location
+		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
+			return nil, fmt.Errorf("get active locations for campus %d (page %d): %w", campusID, page, err)
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	if c.cache != nil {
+		_ = c.cache.Set(cacheKey, all, ttlActiveLocations)
+	}
+	return all, nil
+}
+
+// InvalidateCampusLocationsCache deletes the cached active locations list for campusID.
+func (c *Client) InvalidateCampusLocationsCache(campusID int) {
+	if c.cache == nil || campusID <= 0 {
+		return
+	}
+	_ = c.cache.Delete(c.campusActiveLocationsCacheKey(campusID))
+}
+
+func (c *Client) campusActiveLocationsCacheKey(campusID int) string {
+	return fmt.Sprintf("CAMPUS_ACTIVE_LOCS:%s/v2/campus/%d/locations", c.baseURL, campusID)
 }
 
 // GetCampusEvents fetches events for a campus via GET /v2/campus/:id/events.

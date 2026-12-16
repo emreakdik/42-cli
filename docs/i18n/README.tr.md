@@ -13,6 +13,7 @@
 - **Görsel Slot Takvimi & Hızlı Kısayollar (`intra slot`):** 7 günlük 15 dakikalık interaktif takvim (`1` ile 1 saat, `2` ile 2 saat, `Space` ile 15 dk aç/kapa) ve `intra slot open 14:00-16:00`, `intra slot open +1h 2h`, `intra slot close --all` gibi kısa komutlar.
 - **Akran Değerlendirmeleri (`intra eval`):** Yaklaşan ve geçmiş değerlendirmeleri puan, flag ve yorumlarla listeler; peer repolarını tek komutla klonlar.
 - **Kampüs Etkinlikleri (`intra event`):** Cursus filtreli kampüs etkinliklerini, kontenjan durumunu görüntüler; doğrudan terminalden kayıt olur veya kaydı iptal eder.
+- **Etkileşimli Kampüs Cluster Haritası (`intra cluster`):** Kampüsünüzdeki aktif öğrencileri masa ID, login, ad soyad ve oturum süresiyle dinamik ızgarada gösterir; terminale otomatik sığar (`z` ile zoom), canlı yenileme (`r`), öğrenci detay kartı (`Enter`), tarayıcıda Intra profil açma (`o`) ve `--plain` statik çıktı destekler.
 - **Öğrenci Arama & 42 Norm (`intra search`, `intra user`, `intra norm`):** Öğrencileri login ön ekine göre (global veya kendi kampüsünde) arar; resmi 42 Norm PDF'ini ve proje subject'lerini indirip önbelleğe alır.
 - **42 Okul Bilgisayarlarına Uygun (`sudo` Gerektirmez):** `CGO_ENABLED=0` statik binary olarak `~/.local/bin/intra` konumuna kurulur; Intra'nın `2 req/s` sınırının altında `1.5 req/s` hız sınırı uygular, yanıtları `~/.cache/42-cli/` içinde önbelleğe alır ve OAuth2 token'larını `~/.config/42-cli/` altında `0600` izniyle saklar.
 
@@ -132,6 +133,15 @@ intra event list             # Kampüs & cursus etkinliklerini listele (--mine, 
 intra event info [etkinlik]  # Etkinlik saati, kontenjanı, konumu ve açıklamasını gör
 intra event register [etkinlik]   # Yaklaşan bir etkinliğe kayıt ol
 intra event unregister [etkinlik] # Etkinlik kaydını iptal et (-y onay sormaz)
+```
+
+### Kampüs Cluster Haritası
+
+```bash
+intra cluster                # Etkileşimli cluster haritasını aç (takma adlar: clusters, cl, map)
+intra cluster <login>        # Aktif bir öğrenciyi vurgula ve masasına zıpla (--find)
+intra cluster -c k1          # Belirli bir cluster'a odaklan veya filtrele (ör. k1, c2)
+intra cluster --plain        # Terminale uyumlu statik kutu çıktısı yazdır (--no-tui)
 ```
 
 ### Önbellek & Genel Bayraklar

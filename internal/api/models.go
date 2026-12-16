@@ -436,6 +436,29 @@ type EventUser struct {
 	Event   Event `json:"event"`
 }
 
+// Location represents an active or historical campus workstation session from /v2/campus/:id/locations.
+type Location struct {
+	ID       int          `json:"id"`
+	BeginAt  time.Time    `json:"begin_at"`
+	EndAt    *time.Time   `json:"end_at"`
+	Primary  bool         `json:"primary"`
+	Floor    *string      `json:"floor"`
+	Row      *string      `json:"row"`
+	Post     *string      `json:"post"`
+	Host     string       `json:"host"`
+	CampusID int          `json:"campus_id"`
+	User     LocationUser `json:"user"`
+}
+
+// LocationUser holds summary student information embedded in a Location.
+type LocationUser struct {
+	ID          int       `json:"id"`
+	Login       string    `json:"login"`
+	DisplayName string    `json:"displayname"`
+	URL         string    `json:"url"`
+	Image       UserImage `json:"image"`
+}
+
 // APIError represents a non-2xx HTTP response returned by the 42 API.
 type APIError struct {
 	StatusCode      int

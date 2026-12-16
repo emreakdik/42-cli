@@ -150,6 +150,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		newEvalCmd(opts),
 		newSlotCmd(opts),
 		newEventCmd(opts),
+		newClusterCmd(opts),
 		newNormCmd(opts),
 		newCacheCmd(),
 		newLangCmd(),

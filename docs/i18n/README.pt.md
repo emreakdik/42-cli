@@ -130,6 +130,15 @@ intra event register [evento]   # Inscrever-se em um próximo evento do campus
 intra event unregister [evento] # Cancelar sua inscrição (-y pula confirmação)
 ```
 
+### Mapa de Clusters
+
+```bash
+intra cluster                # Abrir o mapa interativo de clusters (aliases: clusters, cl, map)
+intra cluster <login>        # Destacar e ir direto para um estudante ativo (--find)
+intra cluster -c k1          # Focar ou filtrar um cluster específico (ex. k1, c2)
+intra cluster --plain        # Imprimir caixas estáticas ajustadas ao terminal (--no-tui)
+```
+
 ### Cache e flags globais
 
 ```bash

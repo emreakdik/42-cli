@@ -13,6 +13,7 @@
 - **Visual Slot Scheduler & Fast Shortcuts (`intra slot`):** Interactive 7-day 15-minute slot grid (`1` to toggle 1h, `2` to toggle 2h, `Space` for 15m) plus concise commands such as `intra slot open 14:00-16:00`, `intra slot open +1h 2h`, and `intra slot close --all`.
 - **Peer Evaluations (`intra eval`):** List upcoming or past evaluations with scores, flags, and comments, and clone peer Vogsphere repositories with one command.
 - **Campus Events (`intra event`):** Browse cursus-filtered campus events, check capacity, and register or unregister directly from the terminal.
+- **Interactive Campus Cluster Map (`intra cluster`):** Responsive auto-fit desk grid showing active students in your campus clusters with desk IDs, logins, display names, session durations, live refresh (`r`), zoom modes (`z`), student detail cards (`Enter`), browser profile links (`o`), and `--plain` static output.
 - **Student Search & 42 Norm (`intra search`, `intra user`, `intra norm`):** Look up peers by login prefix (globally or within your campus) and download/cache official 42 Norm PDFs and project subjects.
 - **42 Cluster Friendly (No `sudo` Required):** Builds a static `CGO_ENABLED=0` binary installed into `~/.local/bin/intra`, enforces `1.5 req/s` rate limiting below Intra's `2 req/s` cap, caches responses in `~/.cache/42-cli/`, and stores OAuth2 tokens at `~/.config/42-cli/` with `0600` permissions.
 
@@ -132,6 +133,15 @@ intra event list             # List upcoming events for your campus & cursus (--
 intra event info [event]     # View event schedule, seats, location, and description
 intra event register [event] # Register for an upcoming campus event
 intra event unregister [event] # Cancel your event registration (-y skips prompt)
+```
+
+### Campus Cluster Map
+
+```bash
+intra cluster                # Launch interactive auto-fit cluster map (aliases: clusters, cl, map)
+intra cluster <login>        # Highlight and jump directly to a seated student (--find)
+intra cluster -c k1          # Focus or filter a specific cluster (e.g. k1, c2)
+intra cluster --plain        # Print static terminal-fitted cluster boxes (--no-tui)
 ```
 
 ### Cache & Global Flags
