@@ -75,6 +75,19 @@ func (f *fakeEventManager) UnregisterEvent(_ context.Context, eventUserID, _ int
 	return nil
 }
 
+type fakeClusterReader struct {
+	locs          []api.Location
+	invalidatedID int
+}
+
+func (f *fakeClusterReader) GetCampusActiveLocations(_ context.Context, _ int) ([]api.Location, error) {
+	return f.locs, nil
+}
+
+func (f *fakeClusterReader) InvalidateCampusLocationsCache(campusID int) {
+	f.invalidatedID = campusID
+}
+
 func sampleDashboardFixture() (DataSource, time.Time) {
 	now := time.Date(2026, 12, 14, 18, 0, 0, 0, time.Local)
 	host := "c1r2s3"
@@ -187,6 +200,13 @@ func sampleDashboardFixture() (DataSource, time.Time) {
 			user:       user,
 			coalitions: []api.Coalition{{Name: "Ignatus", Color: "#E05A2B"}},
 			locStats:   locStats,
+		},
+		Cluster: &fakeClusterReader{
+			locs: []api.Location{
+				{ID: 1, Host: "k1m1s1", BeginAt: now.Add(-2 * time.Hour), User: api.LocationUser{ID: 274129, Login: "yuakdik", DisplayName: "Yunus Emre Akdik"}},
+				{ID: 2, Host: "k1m1s3", BeginAt: now.Add(-time.Hour), User: api.LocationUser{ID: 2, Login: "peer1", DisplayName: "Peer One"}},
+				{ID: 3, Host: "k2m2s2", BeginAt: now.Add(-30 * time.Minute), User: api.LocationUser{ID: 3, Login: "peer2", DisplayName: "Peer Two"}},
+			},
 		},
 		EvalSlots: &fakeEvalSlotReader{
 			upcoming: upcoming,
@@ -385,6 +405,8 @@ func TestDashboardResponsiveBounds(t *testing.T) {
 	m = next.(DashboardModel)
 	next, _ = m.Update(m.loadEventsCmd()())
 	m = next.(DashboardModel)
+	next, _ = m.Update(m.loadClusterCmd(false)())
+	m = next.(DashboardModel)
 
 	sizes := [][2]int{{60, 20}, {88, 28}, {120, 36}}
 	for _, sz := range sizes {
@@ -418,5 +440,79 @@ func TestDashboardResponsiveBounds(t *testing.T) {
 				t.Errorf("size=%dx%d help line %d exceeded width (%d > %d): %q", w, h, i+1, lw, w, line)
 			}
 		}
+	}
+}
+
+func TestDashboardClusterTab(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	cr := ds.Cluster.(*fakeClusterReader)
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+
+	var opened []string
+	m.openURL = func(u string) error {
+		opened = append(opened, u)
+		return nil
+	}
+
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = next.(DashboardModel)
+	next, _ = m.Update(m.loadProfileCmd()())
+	m = next.(DashboardModel)
+
+	// Press '5' -> Cluster tab lazy-loads locations.
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'5'}})
+	m = next.(DashboardModel)
+	if m.activeTab != tabCluster || cmd == nil {
+		t.Fatalf("expected tabCluster and lazy load cmd, got tab=%d cmd=%v", m.activeTab, cmd)
+	}
+	next, _ = m.Update(cmd())
+	m = next.(DashboardModel)
+	if !m.clusterLoaded || len(m.clusterGrids) != 2 {
+		t.Fatalf("expected 2 cluster grids loaded, got loaded=%v len=%d", m.clusterLoaded, len(m.clusterGrids))
+	}
+
+	// Should auto-focus own seat yuakdik at k1m1s1 -> (0, 0, 0).
+	if m.clusterIdx != 0 || m.clusterRowCursor != 0 || m.clusterSeatCursor != 0 {
+		t.Fatalf("expected focus on yuakdik (0,0,0), got (%d,%d,%d)", m.clusterIdx, m.clusterRowCursor, m.clusterSeatCursor)
+	}
+
+	// Move right twice to peer1 at k1m1s3, then open profile with 'o'.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRight})
+	next, _ = next.(DashboardModel).Update(tea.KeyMsg{Type: tea.KeyRight})
+	m = next.(DashboardModel)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'o'}})
+	m = next.(DashboardModel)
+	if len(opened) != 1 || opened[0] != "https://profile.intra.42.fr/users/peer1" {
+		t.Fatalf("unexpected opened URLs: %v", opened)
+	}
+
+	// Switch sub-cluster with ']' -> k2, then jump back to me with 'm' -> k1.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{']'}})
+	m = next.(DashboardModel)
+	if m.clusterIdx != 1 {
+		t.Fatalf("expected sub-cluster k2 (idx=1), got %d", m.clusterIdx)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'m'}})
+	m = next.(DashboardModel)
+	if m.clusterIdx != 0 {
+		t.Fatalf("expected 'm' to jump back to yuakdik in k1 (idx=0), got %d", m.clusterIdx)
+	}
+
+	// Press 'z' cycles zoom density and 'r' refreshes with cache invalidation.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'z'}})
+	m = next.(DashboardModel)
+	if m.clusterDensity != tuiDensityNormal {
+		t.Fatalf("expected 'z' to cycle auto -> normal, got %v", m.clusterDensity)
+	}
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'r'}})
+	m = next.(DashboardModel)
+	if cmd == nil {
+		t.Fatal("expected refresh cmd on 'r'")
+	}
+	next, _ = m.Update(cmd())
+	m = next.(DashboardModel)
+	if cr.invalidatedID != 50 {
+		t.Fatalf("expected campus 50 cache invalidation on refresh, got %d", cr.invalidatedID)
 	}
 }

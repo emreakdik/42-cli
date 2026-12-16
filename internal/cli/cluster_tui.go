@@ -16,6 +16,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/i18n"
 )
 
 const (
@@ -325,11 +326,14 @@ func (m clusterTUIModel) handleGridKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyRight:
 		m.moveCursor(0, 1)
 		return m, nil
-	case tea.KeyTab:
+	case tea.KeyTab, tea.KeyPgDown:
 		m.switchCluster(1)
 		return m, nil
-	case tea.KeyShiftTab:
+	case tea.KeyShiftTab, tea.KeyPgUp:
 		m.switchCluster(-1)
+		return m, nil
+	case tea.KeyHome:
+		m.jumpToUser(m.myLogin, "You are not currently seated at a cluster desk.")
 		return m, nil
 	case tea.KeyEnter:
 		return m.openSelectedDetail()
@@ -350,8 +354,12 @@ func (m clusterTUIModel) handleGridKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.switchCluster(-1)
 		case "]":
 			m.switchCluster(1)
-		case "z":
-			m.densityMode = m.densityMode.Next()
+		case "z", "+", "-":
+			if key == "-" {
+				m.densityMode = (m.densityMode + 4) % 5
+			} else {
+				m.densityMode = m.densityMode.Next()
+			}
 			m.ensureVisible()
 			layout := m.activeLayout()
 			if m.densityMode == densityAuto {
@@ -623,7 +631,11 @@ func (m clusterTUIModel) renderDetailView() string {
 	if m.statusNote != "" {
 		lines = append(lines, "", mutedStyle.Render(m.statusNote))
 	}
-	lines = append(lines, "", mutedStyle.Render("o: open in Intra   Esc/Enter/b: back to cluster map   q: quit"))
+	lines = append(lines, "", renderCLIKeyBar([]cliKeyHint{
+		{"o", i18n.T("tui.key.open")},
+		{"Esc", i18n.T("tui.key.back")},
+		{"q", i18n.T("tui.key.quit")},
+	}, maxInt(m.width, clusterMinWidth)))
 	return strings.Join(lines, "\n")
 }
 
@@ -756,14 +768,60 @@ func (m clusterTUIModel) renderGridView() string {
 		lines = append(lines, truncateStyledLine(status+strings.Repeat(" ", sGap)+mutedStyle.Render(scrollHint), width))
 	}
 
-	// 5. Controls & legend
-	controls := "←↑↓→/hjkl: move  Tab/1-9: cluster  Enter: details  o: Intra  z: zoom  m: me  r: refresh  q: quit"
-	if width < 96 {
-		controls = "arrows:move  Tab:cl  Ent:info  o:web  z:zoom  m:me  r:ref  q:quit"
-	}
-	lines = append(lines, mutedStyle.Render(truncateRunes(controls, width)))
+	// 5. Minimal two-tone key guide
+	lines = append(lines, renderCLIKeyBar([]cliKeyHint{
+		{"↑↓←→", i18n.T("tui.key.move")},
+		{"Tab", i18n.T("tui.key.cluster")},
+		{"Enter", i18n.T("tui.key.details")},
+		{"o", i18n.T("tui.key.open")},
+		{"z", i18n.T("tui.key.zoom")},
+		{"m", i18n.T("tui.key.me")},
+		{"r", i18n.T("tui.key.refresh")},
+		{"q", i18n.T("tui.key.quit")},
+	}, width))
 
 	return strings.Join(lines, "\n")
+}
+
+type cliKeyHint struct {
+	Key   string
+	Label string
+}
+
+func renderCLIKeyBar(hints []cliKeyHint, width int) string {
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#4B5563", Dark: "#9CA3AF"})
+	sepStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#9CA3AF", Dark: "#484F58"})
+	sep := sepStyle.Render(" · ")
+	sepW := lipgloss.Width(sep)
+
+	formatItem := func(h cliKeyHint) string {
+		return keyStyle.Render(h.Key) + " " + labelStyle.Render(h.Label)
+	}
+	if len(hints) == 0 {
+		return ""
+	}
+
+	last := formatItem(hints[len(hints)-1])
+	lastW := lipgloss.Width(last)
+
+	var kept []string
+	usedW := 0
+	for i := 0; i < len(hints)-1; i++ {
+		part := formatItem(hints[i])
+		partW := lipgloss.Width(part)
+		needed := partW
+		if len(kept) > 0 {
+			needed += sepW
+		}
+		if usedW+needed+sepW+lastW > width {
+			break
+		}
+		kept = append(kept, part)
+		usedW += needed
+	}
+	kept = append(kept, last)
+	return truncateStyledLine(strings.Join(kept, sep), width)
 }
 
 func formatSessionAge(d time.Duration) string {
@@ -816,6 +874,7 @@ func runClusterTUI(
 		}
 	}
 
+	defer pauseGlobalSpinner()()
 	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now())
 	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
 	return err

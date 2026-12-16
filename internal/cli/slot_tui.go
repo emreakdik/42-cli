@@ -533,11 +533,14 @@ func (m slotSchedulerModel) View() string {
 		lines = append(lines, mutedStyle.Render(truncateRunes(daySummary, width)))
 	}
 
-	controls := "Space: ±15m  1: ±1h  2: ±2h  ←/→: day  Enter: apply  Esc: cancel"
-	if width < 66 {
-		controls = "Spc:±15m  1:±1h  2:±2h  ←/→:day  Ent:ok  Esc:quit"
-	}
-	lines = append(lines, mutedStyle.Render(truncateRunes(controls, width)))
+	lines = append(lines, renderCLIKeyBar([]cliKeyHint{
+		{"Space", "±15m"},
+		{"1", "±1h"},
+		{"2", "±2h"},
+		{"←→", "day"},
+		{"Enter", "apply"},
+		{"Esc", "cancel"},
+	}, width))
 
 	return strings.Join(lines, "\n")
 }
@@ -612,8 +615,10 @@ func runSlotScheduler(ctx context.Context, client *api.Client, me *api.User, pre
 		}
 	}
 
+	resumeSpinner := pauseGlobalSpinner()
 	model := newSlotSchedulerModel(existing, time.Now(), preferExisting, width, height)
 	finalModel, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+	resumeSpinner()
 	if err != nil {
 		return err
 	}

@@ -23,6 +23,11 @@ func newEventCmd(opts *rootOptions) *cobra.Command {
 		Use:     "event",
 		Aliases: []string{"ev", "events"},
 		Short:   i18n.T("cmd.event.short"),
+		Example: strings.Join([]string{
+			"intra event list # List upcoming campus events",
+			"intra event list --mine # Show only events you registered for",
+			"intra event register # Pick and register for an upcoming event",
+		}, "\n"),
 	}
 
 	cmd.AddCommand(

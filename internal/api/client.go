@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -22,12 +24,14 @@ import (
 )
 
 const (
-	defaultBaseURL     = "https://api.intra.42.fr"
-	defaultRateRPS     = 1.5 // strictly below 42's 2 req/s limit
-	defaultRateBurst   = 2
-	maxRateRetries     = 2
-	maxRetryAfterDelay = 10 * time.Second
-	maxResponseBytes   = 32 << 20 // 32 MB safety cap for large paginated lists
+	defaultBaseURL        = "https://api.intra.42.fr"
+	defaultRateRPS        = 1.5 // strictly below 42's 2 req/s limit
+	defaultRateBurst      = 2
+	defaultMaxRetries     = 2 // 3 total attempts (initial + 2 retries)
+	defaultAttemptTimeout = 10 * time.Second
+	defaultBaseBackoff    = 500 * time.Millisecond
+	maxRetryAfterDelay    = 10 * time.Second
+	maxResponseBytes      = 32 << 20 // 32 MB safety cap for large paginated lists
 
 	ttlProfile         = 2 * time.Minute
 	ttlCoalitions      = 10 * time.Minute
@@ -50,14 +54,39 @@ type TokenProvider interface {
 	ForceRefresh(ctx context.Context) (string, error)
 }
 
+// RequestPhase describes the lifecycle stage of an outbound 42 API request.
+type RequestPhase int
+
+const (
+	RequestStart RequestPhase = iota
+	RequestRetry
+	RequestDone
+)
+
+// RequestEvent carries progress metadata for RequestObserver callbacks.
+type RequestEvent struct {
+	Phase       RequestPhase
+	Method      string
+	Path        string
+	Attempt     int // 1-based attempt number
+	MaxAttempts int
+}
+
+// RequestObserver receives lifecycle events for live network requests (not cache hits).
+type RequestObserver func(RequestEvent)
+
 // Client talks to the 42 Intra v2 API with rate limiting, retries, and caching.
 type Client struct {
-	baseURL       string
-	httpClient    *http.Client
-	limiter       *rate.Limiter
-	cache         cache.Cache
-	noCache       bool
-	tokenProvider TokenProvider
+	baseURL        string
+	httpClient     *http.Client
+	limiter        *rate.Limiter
+	cache          cache.Cache
+	noCache        bool
+	tokenProvider  TokenProvider
+	maxRetries     int
+	attemptTimeout time.Duration
+	baseBackoff    time.Duration
+	observer       RequestObserver
 }
 
 // Option configures a Client.
@@ -111,12 +140,61 @@ func WithTokenProvider(tp TokenProvider) Option {
 	}
 }
 
-// NewClient constructs a 42 API v2 Client with safe rate-limiting defaults.
+// WithMaxRetries overrides the maximum number of retry attempts after the initial request.
+func WithMaxRetries(n int) Option {
+	return func(c *Client) {
+		if n >= 0 {
+			c.maxRetries = n
+		}
+	}
+}
+
+// WithAttemptTimeout overrides the per-attempt timeout for idempotent GET requests.
+func WithAttemptTimeout(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.attemptTimeout = d
+		}
+	}
+}
+
+// WithBaseBackoff overrides the base exponential backoff delay between retries (useful for tests).
+func WithBaseBackoff(d time.Duration) Option {
+	return func(c *Client) {
+		if d > 0 {
+			c.baseBackoff = d
+		}
+	}
+}
+
+// WithRequestObserver attaches a callback notified on live API request start, retry, and completion.
+func WithRequestObserver(obs RequestObserver) Option {
+	return func(c *Client) {
+		c.observer = obs
+	}
+}
+
+// NewClient constructs a 42 API v2 Client with safe rate-limiting, transport timeouts, and retry defaults.
 func NewClient(opts ...Option) *Client {
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   5 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          10,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   5 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	c := &Client{
-		baseURL:    defaultBaseURL,
-		httpClient: &http.Client{Timeout: 45 * time.Second},
-		limiter:    rate.NewLimiter(rate.Limit(defaultRateRPS), defaultRateBurst),
+		baseURL:        defaultBaseURL,
+		httpClient:     &http.Client{Transport: transport, Timeout: 45 * time.Second},
+		limiter:        rate.NewLimiter(rate.Limit(defaultRateRPS), defaultRateBurst),
+		maxRetries:     defaultMaxRetries,
+		attemptTimeout: defaultAttemptTimeout,
+		baseBackoff:    defaultBaseBackoff,
 	}
 	for _, opt := range opts {
 		opt(c)
@@ -688,6 +766,12 @@ func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, ds
 	return nil
 }
 
+func (c *Client) notifyObserver(ev RequestEvent) {
+	if c.observer != nil {
+		c.observer(ev)
+	}
+}
+
 func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte) ([]byte, error) {
 	if c.tokenProvider == nil {
 		return nil, errors.New("token provider is not configured")
@@ -698,20 +782,60 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		return nil, fmt.Errorf("obtain access token: %w", err)
 	}
 
+	isIdempotent := method == http.MethodGet || method == http.MethodHead
+	maxAttempts := c.maxRetries + 1
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+
+	c.notifyObserver(RequestEvent{
+		Phase:       RequestStart,
+		Method:      method,
+		Path:        path,
+		Attempt:     1,
+		MaxAttempts: maxAttempts,
+	})
+	defer c.notifyObserver(RequestEvent{
+		Phase:       RequestDone,
+		Method:      method,
+		Path:        path,
+		Attempt:     maxAttempts,
+		MaxAttempts: maxAttempts,
+	})
+
 	refreshedOnce := false
-	for attempt := 0; attempt <= maxRateRetries; attempt++ {
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if attempt > 0 {
+			c.notifyObserver(RequestEvent{
+				Phase:       RequestRetry,
+				Method:      method,
+				Path:        path,
+				Attempt:     attempt + 1,
+				MaxAttempts: maxAttempts,
+			})
+		}
+
 		if c.limiter != nil {
 			if err := c.limiter.Wait(ctx); err != nil {
 				return nil, fmt.Errorf("rate limiter wait: %w", err)
 			}
 		}
 
+		attemptCtx := ctx
+		var cancelAttempt context.CancelFunc
+		if isIdempotent && c.attemptTimeout > 0 {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, c.attemptTimeout)
+		}
+
 		var bodyReader io.Reader
 		if len(bodyBytes) > 0 {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
-		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+		req, err := http.NewRequestWithContext(attemptCtx, method, c.baseURL+path, bodyReader)
 		if err != nil {
+			if cancelAttempt != nil {
+				cancelAttempt()
+			}
 			return nil, fmt.Errorf("build request %s %s: %w", method, path, err)
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -723,12 +847,30 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
+			if cancelAttempt != nil {
+				cancelAttempt()
+			}
+			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
+				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
 			return nil, fmt.Errorf("execute %s %s: %w", method, path, err)
 		}
 
 		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 		_ = resp.Body.Close()
+		if cancelAttempt != nil {
+			cancelAttempt()
+		}
 		if readErr != nil {
+			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
+				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+					return nil, waitErr
+				}
+				continue
+			}
 			return nil, fmt.Errorf("read response %s %s: %w", method, path, readErr)
 		}
 		if len(respBody) > maxResponseBytes {
@@ -744,18 +886,16 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			if refreshErr == nil && newTok != "" {
 				token = newTok
 				refreshedOnce = true
+				attempt-- // token refresh does not consume a retry attempt
 				continue
 			}
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests && attempt < maxRateRetries {
-			delay := parseRetryAfter(resp.Header.Get("Retry-After"), attempt)
-			timer := time.NewTimer(delay)
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return nil, fmt.Errorf("aborted during 429 backoff: %w", ctx.Err())
-			case <-timer.C:
+		shouldRetryStatus := resp.StatusCode == http.StatusTooManyRequests ||
+			(isIdempotent && isRetryableHTTPStatus(resp.StatusCode))
+		if shouldRetryStatus && attempt+1 < maxAttempts {
+			if waitErr := c.waitBackoff(ctx, resp.Header.Get("Retry-After"), attempt); waitErr != nil {
+				return nil, waitErr
 			}
 			continue
 		}
@@ -766,15 +906,71 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 	return nil, errors.New("exhausted request retries")
 }
 
-func parseRetryAfter(header string, attempt int) time.Duration {
-	if secs, err := strconv.Atoi(strings.TrimSpace(header)); err == nil && secs > 0 {
+func isRetryableHTTPStatus(code int) bool {
+	switch code {
+	case http.StatusRequestTimeout,
+		http.StatusTooManyRequests,
+		http.StatusInternalServerError,
+		http.StatusBadGateway,
+		http.StatusServiceUnavailable,
+		http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func isRetryableNetError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "broken pipe") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "timeout")
+}
+
+func (c *Client) waitBackoff(ctx context.Context, retryAfterHeader string, attempt int) error {
+	delay := c.computeBackoffDelay(retryAfterHeader, attempt)
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("aborted during retry backoff: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (c *Client) computeBackoffDelay(retryAfterHeader string, attempt int) time.Duration {
+	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfterHeader)); err == nil && secs > 0 {
 		d := time.Duration(secs) * time.Second
 		if d > maxRetryAfterDelay {
 			return maxRetryAfterDelay
 		}
 		return d
 	}
-	d := time.Duration(attempt+1) * time.Second
+	base := c.baseBackoff
+	if base <= 0 {
+		base = defaultBaseBackoff
+	}
+	d := base << attempt // exponential: base, 2*base, 4*base...
+	if d > maxRetryAfterDelay {
+		d = maxRetryAfterDelay
+	}
+	// Add 0–25% jitter to spread concurrent retries.
+	jitterRange := int64(d / 4)
+	if jitterRange > 0 {
+		d += time.Duration(rand.Int64N(jitterRange))
+	}
 	if d > maxRetryAfterDelay {
 		return maxRetryAfterDelay
 	}

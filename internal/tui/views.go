@@ -29,13 +29,15 @@ func (m DashboardModel) renderTabBar(width int) string {
 		i18n.T("tui.tab.projects"),
 		i18n.T("tui.tab.evals"),
 		i18n.T("tui.tab.events"),
+		i18n.T("tui.tab.cluster"),
 	}
-	if width < 68 {
+	if width < 82 {
 		titles = []string{
 			i18n.T("tui.tab.short.profile"),
 			i18n.T("tui.tab.short.projects"),
 			i18n.T("tui.tab.short.evals"),
 			i18n.T("tui.tab.short.events"),
+			i18n.T("tui.tab.short.cluster"),
 		}
 	}
 
@@ -49,9 +51,9 @@ func (m DashboardModel) renderTabBar(width int) string {
 	}
 
 	right := ""
-	if m.loadingProfile || m.loadingEvalsSlots || m.loadingEvents || m.eventBusy {
+	if m.loadingProfile || m.loadingEvalsSlots || m.loadingEvents || m.eventBusy || m.loadingCluster {
 		right = mutedStyle.Render(i18n.T("tui.loading"))
-	} else if m.me != nil && width >= 76 {
+	} else if m.me != nil && width >= 88 {
 		right = mutedStyle.Render("@" + m.me.Login)
 	}
 
@@ -67,6 +69,112 @@ func (m DashboardModel) renderTabBar(width int) string {
 	return truncateStyledLine(left+strings.Repeat(" ", gap)+right, width)
 }
 
+type tuiKeyHint struct {
+	Key   string
+	Label string
+}
+
+func renderTUIKeyBar(hints []tuiKeyHint, width int) string {
+	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	labelStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#4B5563", Dark: "#9CA3AF"})
+	sepStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#9CA3AF", Dark: "#484F58"})
+	sep := sepStyle.Render(" · ")
+	sepW := lipgloss.Width(sep)
+
+	formatItem := func(h tuiKeyHint) string {
+		return keyStyle.Render(h.Key) + " " + labelStyle.Render(h.Label)
+	}
+
+	if len(hints) == 0 {
+		return ""
+	}
+
+	// Keep the last hint (quit/esc) pinned if we need to trim middle hints on narrow screens.
+	last := formatItem(hints[len(hints)-1])
+	lastW := lipgloss.Width(last)
+
+	var kept []string
+	usedW := 0
+	for i := 0; i < len(hints)-1; i++ {
+		part := formatItem(hints[i])
+		partW := lipgloss.Width(part)
+		needed := partW
+		if len(kept) > 0 {
+			needed += sepW
+		}
+		if usedW+needed+sepW+lastW > width {
+			break
+		}
+		kept = append(kept, part)
+		usedW += needed
+	}
+	kept = append(kept, last)
+	return truncateStyledLine(strings.Join(kept, sep), width)
+}
+
+func (m DashboardModel) renderFooterKeyBar(width int) string {
+	if m.searching {
+		return renderTUIKeyBar([]tuiKeyHint{
+			{"Enter", i18n.T("tui.key.apply")},
+			{"Esc", i18n.T("tui.key.clear")},
+		}, width)
+	}
+
+	var hints []tuiKeyHint
+	switch m.activeTab {
+	case tabProjects:
+		hints = []tuiKeyHint{
+			{"Tab", i18n.T("tui.key.tabs")},
+			{"↑↓", i18n.T("tui.key.select")},
+			{"/", i18n.T("tui.key.search")},
+			{"f", i18n.T("tui.key.filter")},
+			{"o", i18n.T("tui.key.open")},
+			{"r", i18n.T("tui.key.refresh")},
+			{"?", i18n.T("tui.key.help")},
+			{"q", i18n.T("tui.key.quit")},
+		}
+	case tabEvalsSlots:
+		hints = []tuiKeyHint{
+			{"Tab", i18n.T("tui.key.tabs")},
+			{"↑↓", i18n.T("tui.key.scroll")},
+			{"h", i18n.T("tui.key.history")},
+			{"r", i18n.T("tui.key.refresh")},
+			{"?", i18n.T("tui.key.help")},
+			{"q", i18n.T("tui.key.quit")},
+		}
+	case tabEvents:
+		hints = []tuiKeyHint{
+			{"Tab", i18n.T("tui.key.tabs")},
+			{"↑↓", i18n.T("tui.key.select")},
+			{"Enter", i18n.T("tui.key.join_leave")},
+			{"/", i18n.T("tui.key.search")},
+			{"o", i18n.T("tui.key.open")},
+			{"r", i18n.T("tui.key.refresh")},
+			{"q", i18n.T("tui.key.quit")},
+		}
+	case tabCluster:
+		hints = []tuiKeyHint{
+			{"Tab", i18n.T("tui.key.tabs")},
+			{"↑↓←→", i18n.T("tui.key.move")},
+			{"PgUp/Dn", i18n.T("tui.key.cluster")},
+			{"z", i18n.T("tui.key.zoom")},
+			{"o", i18n.T("tui.key.open")},
+			{"r", i18n.T("tui.key.refresh")},
+			{"?", i18n.T("tui.key.help")},
+			{"q", i18n.T("tui.key.quit")},
+		}
+	default:
+		hints = []tuiKeyHint{
+			{"Tab", i18n.T("tui.key.tabs")},
+			{"o", i18n.T("tui.key.open")},
+			{"r", i18n.T("tui.key.refresh")},
+			{"?", i18n.T("tui.key.help")},
+			{"q", i18n.T("tui.key.quit")},
+		}
+	}
+	return renderTUIKeyBar(hints, width)
+}
+
 func (m DashboardModel) footerHints() string {
 	if m.searching {
 		return i18n.T("tui.footer.search")
@@ -78,6 +186,8 @@ func (m DashboardModel) footerHints() string {
 		return i18n.T("tui.footer.evals")
 	case tabEvents:
 		return i18n.T("tui.footer.events")
+	case tabCluster:
+		return i18n.T("tui.footer.cluster")
 	default:
 		return i18n.T("tui.footer.default")
 	}
@@ -93,7 +203,7 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 
 	if m.me == nil {
 		if m.loadingProfile {
-			return []string{"", "  " + mutedStyle.Render("Loading your 42 Intra profile...")}
+			return []string{"", "  " + mutedStyle.Render(i18n.T("tui.msg.loading_profile"))}
 		}
 		return []string{"", "  " + mutedStyle.Render("Profile unavailable. Press 'r' to retry.")}
 	}
@@ -148,14 +258,16 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 	lines = append(lines, "  "+accentStyle.Render("██╗  ██╗██████╗ ")+titleLine[2:])
 	lines = append(lines, "  "+accentStyle.Render("███████║╚════██╗")+"  "+mutedStyle.Render(truncateRunes(strings.Join(cursusParts, " · "), maxInt(width-22, 16))))
 
-	locStr := mutedStyle.Render("○ offline")
+	locStr := mutedStyle.Render("○ " + i18n.T("tui.label.offline"))
 	if u.Location != nil && strings.TrimSpace(*u.Location) != "" {
 		locStr = okStyle.Render("● " + strings.TrimSpace(*u.Location))
 	}
 	metrics := ComputeLogtimeMetrics(m.locStats, now)
-	statsRow := fmt.Sprintf("  %s   Wallet: %s   Eval Pts: %s   30d: %s",
+	statsRow := fmt.Sprintf("  %s   %s: %s   %s: %s   30d: %s",
 		locStr,
+		i18n.T("tui.label.wallet"),
 		boldStyle.Render(fmt.Sprintf("%d ₳", u.Wallet)),
+		i18n.T("tui.label.eval_pts"),
 		boldStyle.Render(strconv.Itoa(u.CorrectionPoint)),
 		boldStyle.Render(formatDurationHM(metrics.Last30Days)),
 	)
@@ -164,7 +276,7 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 	// Single-line LEVEL bar
 	if cu != nil {
 		lines = append(lines, "")
-		lines = append(lines, sectionHeader(fmt.Sprintf("LEVEL %.2f", cu.Level), boldStyle, mutedStyle, width))
+		lines = append(lines, sectionHeader(i18n.T("tui.sec.level", cu.Level), boldStyle, mutedStyle, width))
 		pct := int(math.Round((cu.Level - math.Floor(cu.Level)) * 100))
 		if pct < 0 {
 			pct = 0
@@ -182,13 +294,13 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 
 	// Logtime heatmap
 	lines = append(lines, "")
-	lines = append(lines, sectionHeader("LOGTIME HEATMAP", boldStyle, mutedStyle, width))
+	lines = append(lines, sectionHeader(i18n.T("tui.sec.heatmap"), boldStyle, mutedStyle, width))
 	lines = append(lines, RenderLogtimeHeatmap(m.locStats, now, width)...)
 
 	// Upcoming evaluations preview if vertical room remains
 	if bodyHeight-len(lines) >= 4 {
 		lines = append(lines, "")
-		lines = append(lines, sectionHeader(fmt.Sprintf("UPCOMING EVALUATIONS (%d)", len(m.upcomingEvals)), boldStyle, mutedStyle, width))
+		lines = append(lines, sectionHeader(i18n.T("tui.sec.upcoming_evals", len(m.upcomingEvals)), boldStyle, mutedStyle, width))
 		if len(m.upcomingEvals) == 0 {
 			lines = append(lines, mutedStyle.Render("  No upcoming evaluations."))
 		} else {
@@ -222,7 +334,7 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 		copy(skills, cu.Skills)
 		sort.Slice(skills, func(i, j int) bool { return skills[i].Level > skills[j].Level })
 		lines = append(lines, "")
-		lines = append(lines, sectionHeader("TOP SKILLS", boldStyle, mutedStyle, width))
+		lines = append(lines, sectionHeader(i18n.T("tui.sec.top_skills"), boldStyle, mutedStyle, width))
 		maxShow := minInt(len(skills), bodyHeight-len(lines))
 		if maxShow > 4 {
 			maxShow = 4
@@ -470,7 +582,7 @@ func (m DashboardModel) renderEvalsSlotsTab(width, bodyHeight int) []string {
 
 	var allLines []string
 	if m.evalHistory {
-		allLines = append(allLines, sectionHeader(fmt.Sprintf("EVALUATION HISTORY (%d) · press h for upcoming", len(m.pastEvals)), boldStyle, mutedStyle, width))
+		allLines = append(allLines, sectionHeader(i18n.T("tui.sec.eval_history", len(m.pastEvals)), boldStyle, mutedStyle, width))
 		if len(m.pastEvals) == 0 {
 			allLines = append(allLines, mutedStyle.Render("  No past evaluations found."))
 		} else {
@@ -498,7 +610,7 @@ func (m DashboardModel) renderEvalsSlotsTab(width, bodyHeight int) []string {
 			}
 		}
 	} else {
-		allLines = append(allLines, sectionHeader(fmt.Sprintf("UPCOMING EVALUATIONS (%d) · press h for history", len(m.upcomingEvals)), boldStyle, mutedStyle, width))
+		allLines = append(allLines, sectionHeader(i18n.T("tui.sec.eval_upcoming", len(m.upcomingEvals)), boldStyle, mutedStyle, width))
 		if m.loadingEvalsSlots && len(m.upcomingEvals) == 0 {
 			allLines = append(allLines, mutedStyle.Render("  Loading evaluations..."))
 		} else if len(m.upcomingEvals) == 0 {
@@ -532,7 +644,7 @@ func (m DashboardModel) renderEvalsSlotsTab(width, bodyHeight int) []string {
 
 	allLines = append(allLines, "")
 	blocks := mergeSlotBlocks(m.slots)
-	allLines = append(allLines, sectionHeader(fmt.Sprintf("YOUR EVALUATION SLOTS (%d)", len(blocks)), boldStyle, mutedStyle, width))
+	allLines = append(allLines, sectionHeader(i18n.T("tui.sec.your_slots", len(blocks)), boldStyle, mutedStyle, width))
 	if m.loadingEvalsSlots && !m.evalsSlotsLoaded {
 		allLines = append(allLines, mutedStyle.Render("  Loading slots..."))
 	} else if len(blocks) == 0 {
@@ -717,19 +829,20 @@ func (m DashboardModel) renderHelpOverlay(width, bodyHeight int) []string {
 	accentStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#0969DA", Dark: "#58A6FF"})
 
 	var lines []string
-	lines = append(lines, sectionHeader("KEYBOARD SHORTCUTS", boldStyle, mutedStyle, width))
+	lines = append(lines, sectionHeader(i18n.T("tui.sec.shortcuts"), boldStyle, mutedStyle, width))
 	lines = append(lines, "")
 	shortcuts := [][2]string{
-		{"1 - 4 / Tab / ← →", "Switch between Profile, Projects, Evals & Slots, Events"},
-		{"↑ ↓ / j k / PgUp PgDn", "Move selection or scroll view"},
-		{"/", "Search projects or campus events"},
-		{"f", "Cycle project filter (All / Active / Finished)"},
-		{"h", "Toggle upcoming / history evaluations"},
-		{"Enter / Space", "Register or unregister for selected event"},
-		{"o", "Open active profile, project, or event in browser"},
-		{"r", "Refresh active tab data"},
-		{"?", "Toggle this help screen"},
-		{"q / Ctrl+C", "Quit dashboard"},
+		{"1 - 5 / Tab", i18n.T("tui.help.tabs")},
+		{"↑ ↓ ← → / h j k l", i18n.T("tui.help.move")},
+		{"PgUp/Dn / [ ] / z / m", i18n.T("tui.help.cluster_keys")},
+		{"/", i18n.T("tui.help.search")},
+		{"f", i18n.T("tui.help.filter")},
+		{"h", i18n.T("tui.help.history")},
+		{"Enter / Space", i18n.T("tui.help.event_toggle")},
+		{"o", i18n.T("tui.help.open")},
+		{"r", i18n.T("tui.help.refresh")},
+		{"?", i18n.T("tui.help.toggle")},
+		{"q / Ctrl+C", i18n.T("tui.help.quit")},
 	}
 	for _, sc := range shortcuts {
 		lines = append(lines, fmt.Sprintf("  %s  %s",

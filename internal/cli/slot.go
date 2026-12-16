@@ -24,7 +24,13 @@ func newSlotCmd(opts *rootOptions) *cobra.Command {
 		Use:     "slot",
 		Aliases: []string{"slots"},
 		Short:   i18n.T("cmd.slot.short"),
-		Args:    cobra.NoArgs,
+		Example: strings.Join([]string{
+			"intra slot # Launch interactive 7-day Visual Slot Scheduler",
+			"intra slot open 14:00-16:00 # Open evaluation slots for a time window",
+			"intra slot open +1h 2h # Open 2h starting 1h from now",
+			"intra slot close --all -y # Close all unbooked upcoming slots",
+		}, "\n"),
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() {
 				ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Minute)

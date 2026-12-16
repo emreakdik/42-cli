@@ -35,6 +35,12 @@ func newProjectCmd(opts *rootOptions) *cobra.Command {
 		Use:     "project",
 		Aliases: []string{"proj", "p"},
 		Short:   i18n.T("cmd.project.short"),
+		Example: strings.Join([]string{
+			"intra project list # List your active and finished projects",
+			"intra project next # Show projects available in your Holy Graph ring",
+			"intra project clone libft # Clone your Vogsphere repo for a project",
+			"intra project subject libft # Download and open the project subject PDF",
+		}, "\n"),
 	}
 
 	cmd.AddCommand(

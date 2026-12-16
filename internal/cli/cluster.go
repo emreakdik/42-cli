@@ -191,8 +191,14 @@ func newClusterCmd(opts *rootOptions) *cobra.Command {
 		Use:     "cluster [login]",
 		Aliases: []string{"clusters", "cl", "map"},
 		Short:   i18n.T("cmd.cluster.short"),
-		Long:    "Display active students in your 42 campus arranged in a dynamic cluster desk grid.",
-		Args:    cobra.MaximumNArgs(1),
+		Long:    "Display active students in your 42 campus arranged in a responsive dynamic cluster desk grid.",
+		Example: strings.Join([]string{
+			"intra cluster # Launch interactive cluster map TUI",
+			"intra cluster <login> # Highlight and jump to a seated student",
+			"intra cluster -c k1 # Focus or filter a specific cluster",
+			"intra cluster --plain # Print static boxed map to stdout",
+		}, "\n"),
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) == 1 && strings.TrimSpace(flags.findLogin) == "" {
 				flags.findLogin = strings.TrimSpace(args[0])
@@ -201,10 +207,10 @@ func newClusterCmd(opts *rootOptions) *cobra.Command {
 		},
 	}
 
-	cmd.Flags().BoolVar(&flags.plain, "plain", false, "Print static cluster boxes instead of opening the interactive TUI")
-	cmd.Flags().BoolVar(&flags.noTUI, "no-tui", false, "Disable interactive TUI (alias for --plain)")
-	cmd.Flags().StringVarP(&flags.findLogin, "find", "f", "", "Highlight and jump to a specific student login")
-	cmd.Flags().StringVarP(&flags.clusterName, "cluster", "c", "", "Show or focus a specific cluster (e.g. k1, c2)")
+	cmd.Flags().BoolVar(&flags.plain, "plain", false, i18n.T("cluster.flag.plain"))
+	cmd.Flags().BoolVar(&flags.noTUI, "no-tui", false, i18n.T("cluster.flag.no_tui"))
+	cmd.Flags().StringVarP(&flags.findLogin, "find", "f", "", i18n.T("cluster.flag.find"))
+	cmd.Flags().StringVarP(&flags.clusterName, "cluster", "c", "", i18n.T("cluster.flag.cluster"))
 	return cmd
 }
 

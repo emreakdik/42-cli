@@ -23,6 +23,11 @@ func newEvalCmd(opts *rootOptions) *cobra.Command {
 		Use:     "eval",
 		Aliases: []string{"e", "evaluation", "evaluations"},
 		Short:   i18n.T("cmd.eval.short"),
+		Example: strings.Join([]string{
+			"intra eval list # List upcoming peer evaluations",
+			"intra eval list --history # List past evaluations with marks and comments",
+			"intra eval clone # Clone an upcoming peer repository",
+		}, "\n"),
 	}
 
 	cmd.AddCommand(

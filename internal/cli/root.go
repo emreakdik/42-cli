@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -106,6 +107,7 @@ func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
 	if err != nil {
 		return err
 	}
+	defer pauseGlobalSpinner()()
 	return tui.RunDashboard(cmd.Context(), client)
 }
 
@@ -116,10 +118,19 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	initLanguage()
 
 	cmd := &cobra.Command{
-		Use:           "intra",
-		Short:         i18n.T("root.short"),
-		Long:          i18n.T("root.long"),
-		Version:       version.String(),
+		Use:     "intra",
+		Short:   i18n.T("root.short"),
+		Long:    i18n.T("root.long"),
+		Version: version.String(),
+		Example: strings.Join([]string{
+			"intra # " + i18n.T("help.ex.dashboard"),
+			"intra cluster # " + i18n.T("help.ex.cluster"),
+			"intra cluster <login> # " + i18n.T("help.ex.cluster_find"),
+			"intra me # " + i18n.T("help.ex.me"),
+			"intra project next # " + i18n.T("help.ex.project_next"),
+			"intra slot open +1h 2h # " + i18n.T("help.ex.slot_open"),
+			"intra event list # " + i18n.T("help.ex.event_list"),
+		}, "\n"),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -140,21 +151,38 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	cmd.PersistentFlags().BoolVar(&opts.jsonOut, "json", false, i18n.T("root.flag.json"))
 	cmd.PersistentFlags().BoolVar(&opts.debug, "debug", false, i18n.T("root.flag.debug"))
 
-	cmd.AddCommand(
-		newDashboardCmd(opts),
-		newAuthCmd(),
-		newMeCmd(opts),
-		newUserCmd(opts),
-		newSearchCmd(opts),
-		newProjectCmd(opts),
-		newEvalCmd(opts),
-		newSlotCmd(opts),
-		newEventCmd(opts),
-		newClusterCmd(opts),
-		newNormCmd(opts),
-		newCacheCmd(),
-		newLangCmd(),
+	cmd.AddGroup(
+		&cobra.Group{ID: groupCampus, Title: i18n.T("help.group.campus")},
+		&cobra.Group{ID: groupProfile, Title: i18n.T("help.group.profile")},
+		&cobra.Group{ID: groupProjects, Title: i18n.T("help.group.projects")},
+		&cobra.Group{ID: groupSystem, Title: i18n.T("help.group.system")},
 	)
+	cmd.SetHelpCommandGroupID(groupSystem)
+	cmd.SetCompletionCommandGroupID(groupSystem)
+
+	addGrouped := func(groupID string, sub *cobra.Command) {
+		sub.GroupID = groupID
+		cmd.AddCommand(sub)
+	}
+
+	addGrouped(groupCampus, newDashboardCmd(opts))
+	addGrouped(groupCampus, newClusterCmd(opts))
+	addGrouped(groupCampus, newEventCmd(opts))
+
+	addGrouped(groupProfile, newMeCmd(opts))
+	addGrouped(groupProfile, newUserCmd(opts))
+	addGrouped(groupProfile, newSearchCmd(opts))
+
+	addGrouped(groupProjects, newProjectCmd(opts))
+	addGrouped(groupProjects, newEvalCmd(opts))
+	addGrouped(groupProjects, newSlotCmd(opts))
+	addGrouped(groupProjects, newNormCmd(opts))
+
+	addGrouped(groupSystem, newAuthCmd())
+	addGrouped(groupSystem, newLangCmd())
+	addGrouped(groupSystem, newCacheCmd())
+
+	installStyledHelp(cmd)
 
 	return cmd
 }
@@ -296,10 +324,17 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		authClient: auth.NewClient(nil),
 	}
 
-	return api.NewClient(
+	clientOpts := []api.Option{
 		api.WithBaseURL(cfg.APIBaseURL),
 		api.WithCache(apiCache),
 		api.WithNoCache(opts != nil && opts.noCache),
 		api.WithTokenProvider(provider),
-	), nil
+	}
+	if opts == nil || !opts.jsonOut {
+		if sp := getOrInitStderrSpinner(); sp != nil {
+			clientOpts = append(clientOpts, api.WithRequestObserver(sp.Observe))
+		}
+	}
+
+	return api.NewClient(clientOpts...), nil
 }

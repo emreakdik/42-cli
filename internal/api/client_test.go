@@ -688,3 +688,79 @@ func TestClientGetCampusActiveLocations(t *testing.T) {
 		t.Fatalf("expected 4 total HTTP calls after invalidation, got %d", hits.Load())
 	}
 }
+
+func TestClientRetryOnSlowTimeout5xxAndObserver(t *testing.T) {
+	var getAttempts atomic.Int32
+	var postAttempts atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v2/me":
+			n := getAttempts.Add(1)
+			if n == 1 {
+				// Simulate a hung backend that exceeds the per-attempt timeout.
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(500 * time.Millisecond):
+				}
+				return
+			}
+			if n == 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = w.Write([]byte(`{"message":"temporarily unavailable"}`))
+				return
+			}
+			_ = json.NewEncoder(w).Encode(User{ID: 42, Login: "eakdik"})
+
+		case r.Method == http.MethodPost && r.URL.Path == "/v2/slots":
+			postAttempts.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"message":"bad gateway"}`))
+
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var phases []RequestPhase
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithMaxRetries(2),
+		WithAttemptTimeout(80*time.Millisecond),
+		WithBaseBackoff(10*time.Millisecond),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+		WithRequestObserver(func(ev RequestEvent) {
+			phases = append(phases, ev.Phase)
+		}),
+	)
+
+	me, err := cl.GetMe(context.Background())
+	if err != nil {
+		t.Fatalf("GetMe should have succeeded on 3rd attempt, got err: %v", err)
+	}
+	if me.Login != "eakdik" || getAttempts.Load() != 3 {
+		t.Fatalf("unexpected GetMe result login=%q attempts=%d", me.Login, getAttempts.Load())
+	}
+	wantPhases := []RequestPhase{RequestStart, RequestRetry, RequestRetry, RequestDone}
+	if len(phases) != len(wantPhases) {
+		t.Fatalf("unexpected observer phases: got %v, want %v", phases, wantPhases)
+	}
+	for i := range wantPhases {
+		if phases[i] != wantPhases[i] {
+			t.Errorf("phases[%d] = %v, want %v", i, phases[i], wantPhases[i])
+		}
+	}
+
+	// Mutations (POST) must NOT retry on 502 Bad Gateway.
+	_, err = cl.CreateSlots(context.Background(), 42, time.Now().Add(2*time.Hour), time.Now().Add(3*time.Hour))
+	if err == nil {
+		t.Fatal("expected POST 502 to fail without retrying")
+	}
+	if postAttempts.Load() != 1 {
+		t.Fatalf("expected exactly 1 POST attempt on 502, got %d", postAttempts.Load())
+	}
+}

@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ const (
 	tabProjects
 	tabEvalsSlots
 	tabEvents
+	tabCluster
 	tabCount
 )
 
@@ -54,12 +56,19 @@ type EventUnregistrar interface {
 	UnregisterEvent(ctx context.Context, eventUserID, userID, campusID int) error
 }
 
+// ClusterReader fetches active campus workstation sessions for the Cluster tab.
+type ClusterReader interface {
+	GetCampusActiveLocations(ctx context.Context, campusID int) ([]api.Location, error)
+	InvalidateCampusLocationsCache(campusID int)
+}
+
 // DataSource groups the small backend interfaces needed by the TUI dashboard.
 type DataSource struct {
 	Profile    ProfileReader
 	EvalSlots  EvalSlotReader
 	Events     EventManager
 	Unregister EventUnregistrar
+	Cluster    ClusterReader
 }
 
 // NewDataSource wraps an *api.Client as a TUI DataSource.
@@ -69,6 +78,7 @@ func NewDataSource(client *api.Client) DataSource {
 		EvalSlots:  client,
 		Events:     client,
 		Unregister: client,
+		Cluster:    client,
 	}
 }
 
@@ -99,6 +109,11 @@ type eventActionMsg struct {
 	eventUser  *api.EventUser
 	eventID    int
 	err        error
+}
+
+type clusterLoadedMsg struct {
+	locations []api.Location
+	err       error
 }
 
 // DashboardModel is the Bubble Tea state machine for the 42 Intra TUI dashboard.
@@ -134,6 +149,16 @@ type DashboardModel struct {
 	events        []api.Event
 	regMap        map[int]api.EventUser
 	eventBusy     bool
+
+	loadingCluster    bool
+	clusterLoaded     bool
+	clusterGrids      []tuiClusterGrid
+	clusterIdx        int
+	clusterRowCursor  int
+	clusterSeatCursor int
+	clusterRowOffset  int
+	clusterSeatOffset int
+	clusterDensity    tuiClusterDensity
 
 	// Navigation & search state
 	projFilter  int
@@ -244,6 +269,27 @@ func (m DashboardModel) loadEventsCmd() tea.Cmd {
 	}
 }
 
+func (m DashboardModel) loadClusterCmd(invalidate bool) tea.Cmd {
+	me := m.me
+	return func() tea.Msg {
+		if m.ds.Cluster == nil || me == nil || len(me.Campus) == 0 {
+			return clusterLoadedMsg{}
+		}
+		reqCtx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
+		defer cancel()
+
+		campusID := me.Campus[0].ID
+		if invalidate {
+			m.ds.Cluster.InvalidateCampusLocationsCache(campusID)
+		}
+		locs, err := m.ds.Cluster.GetCampusActiveLocations(reqCtx, campusID)
+		if err != nil {
+			return clusterLoadedMsg{err: err}
+		}
+		return clusterLoadedMsg{locations: locs}
+	}
+}
+
 func (m DashboardModel) toggleEventCmd(ev api.Event, existingEU *api.EventUser) tea.Cmd {
 	me := m.me
 	return func() tea.Msg {
@@ -294,6 +340,9 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Height > 0 {
 			m.height = msg.Height
 		}
+		if m.activeTab == tabCluster {
+			m.ensureClusterVisible()
+		}
 		return m, nil
 
 	case profileLoadedMsg:
@@ -310,6 +359,10 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.upcomingEvals = msg.upcomingEvals
 		m.statusMsg = ""
 		m.statusErr = false
+		if m.activeTab == tabCluster && !m.clusterLoaded && !m.loadingCluster && m.ds.Cluster != nil {
+			m.loadingCluster = true
+			return m, m.loadClusterCmd(false)
+		}
 		return m, nil
 
 	case evalsSlotsLoadedMsg:
@@ -372,6 +425,43 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusErr = false
 		return m, m.loadEventsCmd()
 
+	case clusterLoadedMsg:
+		m.loadingCluster = false
+		if msg.err != nil {
+			m.statusMsg = msg.err.Error()
+			m.statusErr = true
+			return m, nil
+		}
+		prevName := ""
+		if m.clusterIdx >= 0 && m.clusterIdx < len(m.clusterGrids) {
+			prevName = m.clusterGrids[m.clusterIdx].Name
+		}
+		wasLoaded := m.clusterLoaded
+		m.clusterLoaded = true
+		m.clusterGrids = buildTUIClusterGrids(msg.locations)
+		if !wasLoaded {
+			m.focusClusterDefault()
+		} else {
+			if prevName != "" {
+				for i, g := range m.clusterGrids {
+					if strings.EqualFold(g.Name, prevName) {
+						m.clusterIdx = i
+						break
+					}
+				}
+			}
+			if len(m.clusterGrids) > 0 {
+				m.clusterIdx = clampInt(m.clusterIdx, 0, len(m.clusterGrids)-1)
+				g := m.clusterGrids[m.clusterIdx]
+				m.clusterRowCursor = clampInt(m.clusterRowCursor, 0, maxInt(g.MaxRow-1, 0))
+				m.clusterSeatCursor = clampInt(m.clusterSeatCursor, 0, maxInt(g.MaxSeat-1, 0))
+				m.ensureClusterVisible()
+			}
+		}
+		m.statusMsg = ""
+		m.statusErr = false
+		return m, nil
+
 	case tea.KeyMsg:
 		if m.searching {
 			return m.handleSearchKey(msg)
@@ -432,11 +522,23 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
-	case tea.KeyTab, tea.KeyRight:
+	case tea.KeyTab:
 		return m.switchTab((m.activeTab + 1) % tabCount)
 
-	case tea.KeyShiftTab, tea.KeyLeft:
+	case tea.KeyShiftTab:
 		return m.switchTab((m.activeTab + tabCount - 1) % tabCount)
+
+	case tea.KeyRight:
+		if m.activeTab == tabCluster && !m.showHelp {
+			m.moveClusterCursor(0, 1)
+		}
+		return m, nil
+
+	case tea.KeyLeft:
+		if m.activeTab == tabCluster && !m.showHelp {
+			m.moveClusterCursor(0, -1)
+		}
+		return m, nil
 
 	case tea.KeyUp, tea.KeyCtrlP:
 		m.moveActiveCursor(-1)
@@ -447,11 +549,28 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case tea.KeyPgUp:
+		if m.activeTab == tabCluster && !m.showHelp {
+			m.switchSubCluster(-1)
+			return m, nil
+		}
 		m.moveActiveCursor(-5)
 		return m, nil
 
 	case tea.KeyPgDown:
+		if m.activeTab == tabCluster && !m.showHelp {
+			m.switchSubCluster(1)
+			return m, nil
+		}
 		m.moveActiveCursor(5)
+		return m, nil
+
+	case tea.KeyHome:
+		if m.activeTab == tabCluster && !m.showHelp {
+			if m.me == nil || !m.jumpClusterToLogin(m.me.Login) {
+				m.statusMsg = "You are not currently seated at a cluster desk."
+				m.statusErr = true
+			}
+		}
 		return m, nil
 
 	case tea.KeyEnter, tea.KeySpace:
@@ -477,11 +596,58 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.switchTab(tabEvalsSlots)
 		case "4":
 			return m.switchTab(tabEvents)
+		case "5":
+			return m.switchTab(tabCluster)
 		case "j":
 			m.moveActiveCursor(1)
 			return m, nil
 		case "k":
 			m.moveActiveCursor(-1)
+			return m, nil
+		case "h":
+			if m.activeTab == tabCluster && !m.showHelp {
+				m.moveClusterCursor(0, -1)
+				return m, nil
+			}
+			if m.activeTab == tabEvalsSlots && !m.showHelp {
+				m.evalHistory = !m.evalHistory
+				m.evalScroll = 0
+			}
+			return m, nil
+		case "l":
+			if m.activeTab == tabCluster && !m.showHelp {
+				m.moveClusterCursor(0, 1)
+			}
+			return m, nil
+		case "[":
+			if m.activeTab == tabCluster && !m.showHelp {
+				m.switchSubCluster(-1)
+			}
+			return m, nil
+		case "]":
+			if m.activeTab == tabCluster && !m.showHelp {
+				m.switchSubCluster(1)
+			}
+			return m, nil
+		case "z", "+", "-":
+			if m.activeTab == tabCluster && !m.showHelp {
+				if string(msg.Runes) == "-" {
+					m.clusterDensity = (m.clusterDensity + 4) % 5
+				} else {
+					m.clusterDensity = m.clusterDensity.Next()
+				}
+				m.ensureClusterVisible()
+				m.statusMsg = "Zoom: " + m.clusterDensity.Label()
+				m.statusErr = false
+			}
+			return m, nil
+		case "m":
+			if m.activeTab == tabCluster && !m.showHelp {
+				if m.me == nil || !m.jumpClusterToLogin(m.me.Login) {
+					m.statusMsg = "You are not currently seated at a cluster desk."
+					m.statusErr = true
+				}
+			}
 			return m, nil
 		case "/":
 			if m.activeTab == tabProjects || m.activeTab == tabEvents {
@@ -496,12 +662,6 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.projFilter = (m.projFilter + 1) % 3
 				m.projCursor = 0
 				m.projOffset = 0
-			}
-			return m, nil
-		case "h":
-			if m.activeTab == tabEvalsSlots && !m.showHelp {
-				m.evalHistory = !m.evalHistory
-				m.evalScroll = 0
 			}
 			return m, nil
 		case "r":
@@ -536,6 +696,11 @@ func (m DashboardModel) switchTab(idx int) (DashboardModel, tea.Cmd) {
 			m.loadingEvents = true
 			return m, m.loadEventsCmd()
 		}
+	case tabCluster:
+		if !m.clusterLoaded && !m.loadingCluster && m.me != nil && m.ds.Cluster != nil {
+			m.loadingCluster = true
+			return m, m.loadClusterCmd(false)
+		}
 	}
 	return m, nil
 }
@@ -557,6 +722,13 @@ func (m DashboardModel) refreshActiveTab() (DashboardModel, tea.Cmd) {
 		}
 		m.loadingEvents = true
 		return m, m.loadEventsCmd()
+	case tabCluster:
+		if m.me == nil {
+			m.loadingProfile = true
+			return m, m.loadProfileCmd()
+		}
+		m.loadingCluster = true
+		return m, m.loadClusterCmd(true)
 	}
 	return m, nil
 }
@@ -587,6 +759,8 @@ func (m *DashboardModel) moveActiveCursor(delta int) {
 			return
 		}
 		m.eventCursor = clampInt(m.eventCursor+delta, 0, len(list)-1)
+	case tabCluster:
+		m.moveClusterCursor(delta, 0)
 	}
 }
 
@@ -647,6 +821,12 @@ func (m *DashboardModel) openActiveItemInBrowser() {
 		} else {
 			target = "https://profile.intra.42.fr/events"
 		}
+	case tabCluster:
+		if cell, ok := m.selectedClusterSeat(); ok && cell.Location != nil && cell.Location.User.Login != "" {
+			target = "https://profile.intra.42.fr/users/" + url.PathEscape(cell.Location.User.Login)
+		} else {
+			target = "https://meta.intra.42.fr/clusters"
+		}
 	default:
 		target = "https://profile.intra.42.fr"
 	}
@@ -701,6 +881,8 @@ func (m DashboardModel) View() string {
 			bodyLines = m.renderEvalsSlotsTab(w, bodyHeight)
 		case tabEvents:
 			bodyLines = m.renderEventsTab(w, bodyHeight)
+		case tabCluster:
+			bodyLines = m.renderClusterTab(w, bodyHeight)
 		}
 	}
 
@@ -724,12 +906,12 @@ func (m DashboardModel) View() string {
 		statusLine = truncateStyledLine(st.Render(m.statusMsg), w)
 	}
 
-	footerHelp := truncateStyledLine(mutedStyle.Render(m.footerHints()), w)
+	keyBar := m.renderFooterKeyBar(w)
 
 	var all []string
 	all = append(all, header, divider)
 	all = append(all, bodyLines...)
-	all = append(all, divider, statusLine, footerHelp)
+	all = append(all, divider, statusLine, keyBar)
 
 	if len(all) > h {
 		all = all[:h]
