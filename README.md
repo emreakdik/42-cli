@@ -52,25 +52,28 @@ go install github.com/emreakdik/42-cli/cmd/intra@latest
 
 Make sure `$(go env GOPATH)/bin` is in your `PATH`.
 
-## Quick Start (42 Intra OAuth2 Setup)
+## Quick Start (One-Click 42 Intra Login)
 
-1. Open [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) and create an application.
-2. Set the **Redirect URI** to `http://localhost:8080/callback`.
-3. Log in from your terminal:
+Log in directly from your terminal — no manual OAuth app setup required:
 
 ```bash
 intra auth login
 ```
 
-Enter your Client UID and Client Secret when prompted (they are saved locally with `0600` permissions). Your browser opens to authorize `public`, `projects`, and `profile` scopes.
+Your browser opens 42 Intra to authorize `public`, `projects`, and `profile` scopes, and your session is stored locally with `0600` permissions.
 
-> **Tip:** 42 Intra automatically rotates your application's **Client Secret** every month for security. If authentication or token refresh fails after a rotation, copy the new Client Secret from [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) and re-run `intra auth login`.
+Prefer using your own 42 OAuth application (e.g. dedicated rate limit)? Run:
 
-Other auth commands:
+```bash
+intra auth login --custom
+```
+
+Other auth & update commands:
 
 ```bash
 intra auth status --verify   # Check saved config and verify active token
 intra auth logout            # Remove saved tokens (--all also removes client config)
+intra update                 # Check for and install the latest 42-cli release (--check, -y)
 ```
 
 ## Command Reference

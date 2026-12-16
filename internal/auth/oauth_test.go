@@ -220,3 +220,71 @@ func freePort(t *testing.T) int {
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port
 }
+
+func TestLoginAndRefreshViaBroker(t *testing.T) {
+	brokerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/auth/refresh":
+			var body struct {
+				RefreshToken string `json:"refresh_token"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.RefreshToken != "ref-1" {
+				http.Error(w, "invalid refresh_token", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "tok-refreshed",
+				"refresh_token": "ref-2",
+				"token_type":    "bearer",
+				"expires_in":    7200,
+				"scope":         "public projects profile",
+				"created_at":    time.Now().Unix(),
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer brokerSrv.Close()
+
+	client := NewClient(brokerSrv.Client())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	tok, err := client.LoginViaBroker(ctx, brokerSrv.URL, func(openURL string) error {
+		u, err := url.Parse(openURL)
+		if err != nil {
+			return err
+		}
+		state := u.Query().Get("state")
+		port := u.Query().Get("port")
+		go func() {
+			form := url.Values{
+				"state":         {state},
+				"access_token":  {"tok-broker-1"},
+				"refresh_token": {"ref-1"},
+				"token_type":    {"bearer"},
+				"expires_in":    {"7200"},
+				"scope":         {"public projects profile"},
+			}
+			resp, err := http.PostForm("http://127.0.0.1:"+port+"/callback", form)
+			if err == nil {
+				_ = resp.Body.Close()
+			}
+		}()
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("LoginViaBroker failed: %v", err)
+	}
+	if tok.AccessToken != "tok-broker-1" || tok.RefreshToken != "ref-1" {
+		t.Fatalf("unexpected broker token: %+v", tok)
+	}
+
+	refreshed, err := client.RefreshViaBroker(ctx, brokerSrv.URL, tok.RefreshToken)
+	if err != nil {
+		t.Fatalf("RefreshViaBroker failed: %v", err)
+	}
+	if refreshed.AccessToken != "tok-refreshed" || refreshed.RefreshToken != "ref-2" {
+		t.Fatalf("unexpected refreshed broker token: %+v", refreshed)
+	}
+}

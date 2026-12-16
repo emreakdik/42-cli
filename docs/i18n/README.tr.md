@@ -52,25 +52,28 @@ go install github.com/emreakdik/42-cli/cmd/intra@latest
 
 `$(go env GOPATH)/bin` dizininin `PATH` içinde olduğundan emin olun.
 
-## Hızlı Başlangıç (42 Intra OAuth2 Kurulumu)
+## Hızlı Başlangıç (Tek Tıkla 42 Intra Girişi)
 
-1. [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) sayfasından yeni bir uygulama oluşturun.
-2. **Redirect URI** alanına `http://localhost:8080/callback` yazın.
-3. Terminalden giriş yapın:
+Manuel OAuth uygulaması kurmadan doğrudan terminalden giriş yapın:
 
 ```bash
 intra auth login
 ```
 
-İstendiğinde Client UID ve Client Secret bilgilerini girin (yerelde `0600` izniyle kaydedilir). Tarayıcıda açılan sayfadan `public`, `projects` ve `profile` izinlerini onaylayın.
+Tarayıcıda 42 Intra onay sayfası açılır ve oturumunuz yerelde `0600` izniyle saklanır.
 
-> **İpucu:** 42 Intra, güvenlik nedeniyle uygulamanızın **Client Secret** bilgisini her ay otomatik olarak yeniler. Aylık yenileme sonrasında giriş veya token yenileme hatası alırsanız [42 Intra OAuth Applications](https://profile.intra.42.fr/oauth/applications) sayfasından yeni Client Secret'ı alıp `intra auth login` komutunu tekrar çalıştırın.
+Kendi 42 OAuth uygulamanızı bağlamak isterseniz:
 
-Diğer oturum komutları:
+```bash
+intra auth login --custom
+```
+
+Diğer oturum ve güncelleme komutları:
 
 ```bash
 intra auth status --verify   # Kayıtlı ayarları ve aktif token'ı doğrula
 intra auth logout            # Kayıtlı token'ları sil (--all uygulama ayarını da siler)
+intra update                 # Yeni 42-cli sürümünü kontrol et ve yerinde güncelle (--check, -y)
 ```
 
 ## Komut Referansı

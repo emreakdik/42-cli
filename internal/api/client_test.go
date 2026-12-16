@@ -827,3 +827,63 @@ func TestClientGetProjectUsersByCampus(t *testing.T) {
 		t.Fatalf("expected 1 HTTP hit with caching, got %d", hits.Load())
 	}
 }
+
+func TestClientEdgeCacheProxyAndFallback(t *testing.T) {
+	var proxyHits atomic.Int32
+	var directHits atomic.Int32
+	var proxyDown atomic.Bool
+
+	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyHits.Add(1)
+		if proxyDown.Load() {
+			http.Error(w, "edge unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if r.URL.Path == "/cache/v2/campus/50/locations" {
+			_ = json.NewEncoder(w).Encode([]Location{{ID: 1, Host: "k1m1s1", User: LocationUser{Login: "cached_user"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer proxySrv.Close()
+
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		directHits.Add(1)
+		switch r.URL.Path {
+		case "/v2/me":
+			_ = json.NewEncoder(w).Encode(User{ID: 1, Login: "private_me"})
+		case "/v2/campus/50/locations":
+			_ = json.NewEncoder(w).Encode([]Location{{ID: 2, Host: "k2m1s1", User: LocationUser{Login: "direct_user"}}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer directSrv.Close()
+
+	cl := NewClient(
+		WithBaseURL(directSrv.URL),
+		WithCacheProxyURL(proxySrv.URL),
+		WithHTTPClient(directSrv.Client()),
+		WithRateLimit(100, 10),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	// 1. Personal /v2/me NEVER hits proxy.
+	me, err := cl.GetMe(context.Background())
+	if err != nil || me.Login != "private_me" || proxyHits.Load() != 0 || directHits.Load() != 1 {
+		t.Fatalf("expected /v2/me direct only, got me=%+v proxy=%d direct=%d err=%v", me, proxyHits.Load(), directHits.Load(), err)
+	}
+
+	// 2. Shared campus locations hits proxy first.
+	locs, err := cl.GetCampusActiveLocations(context.Background(), 50)
+	if err != nil || len(locs) != 1 || locs[0].User.Login != "cached_user" || proxyHits.Load() != 1 {
+		t.Fatalf("expected proxy hit, got locs=%+v proxy=%d err=%v", locs, proxyHits.Load(), err)
+	}
+
+	// 3. When proxy returns 503, transparently falls back to direct 42 API.
+	proxyDown.Store(true)
+	locs2, err := cl.GetCampusActiveLocations(context.Background(), 50)
+	if err != nil || len(locs2) != 1 || locs2[0].User.Login != "direct_user" || directHits.Load() != 2 {
+		t.Fatalf("expected fallback to direct API, got locs=%+v direct=%d err=%v", locs2, directHits.Load(), err)
+	}
+}

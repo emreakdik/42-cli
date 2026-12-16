@@ -47,7 +47,17 @@ const (
 	ttlProjectPeers    = 1 * time.Minute
 )
 
-var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
+var (
+	missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
+	sharedCacheRe  = []*regexp.Regexp{
+		regexp.MustCompile(`^/v2/campus/\d+/locations$`),
+		regexp.MustCompile(`^/v2/projects/\d+/projects_users$`),
+		regexp.MustCompile(`^/v2/campus/\d+/events$`),
+		regexp.MustCompile(`^/v2/projects/[^/]+$`),
+		regexp.MustCompile(`^/v2/cursus/\d+/projects$`),
+		regexp.MustCompile(`^/v2/project_data$`),
+	}
+)
 
 // TokenProvider supplies bearer access tokens and refreshes them on 401.
 type TokenProvider interface {
@@ -79,6 +89,7 @@ type RequestObserver func(RequestEvent)
 // Client talks to the 42 Intra v2 API with rate limiting, retries, and caching.
 type Client struct {
 	baseURL        string
+	cacheProxyURL  string
 	httpClient     *http.Client
 	limiter        *rate.Limiter
 	cache          cache.Cache
@@ -172,6 +183,14 @@ func WithBaseBackoff(d time.Duration) Option {
 func WithRequestObserver(obs RequestObserver) Option {
 	return func(c *Client) {
 		c.observer = obs
+	}
+}
+
+// WithCacheProxyURL configures the optional Cloudflare Worker base URL used to edge-cache
+// shared, non-personal GET endpoints (falling back automatically to direct API calls on error).
+func WithCacheProxyURL(proxyBase string) Option {
+	return func(c *Client) {
+		c.cacheProxyURL = strings.TrimRight(strings.TrimSpace(proxyBase), "/")
 	}
 }
 
@@ -826,6 +845,56 @@ func (c *Client) notifyObserver(ev RequestEvent) {
 	}
 }
 
+func (c *Client) isSharedCacheablePath(rawPath string) bool {
+	if c.cacheProxyURL == "" {
+		return false
+	}
+	pathOnly := rawPath
+	if idx := strings.IndexByte(pathOnly, '?'); idx >= 0 {
+		pathOnly = pathOnly[:idx]
+	}
+	for _, re := range sharedCacheRe {
+		if re.MatchString(pathOnly) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byte, bool) {
+	if !c.isSharedCacheablePath(path) {
+		return nil, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.cacheProxyURL+"/cache"+path, nil)
+	if err != nil {
+		return nil, false
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", "42-cli/"+version.Version)
+	req.Header.Set("Accept", "application/json")
+	if c.noCache {
+		req.Header.Set("X-No-Cache", "1")
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, false
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil || len(body) > maxResponseBytes {
+		return nil, false
+	}
+	return body, true
+}
+
 func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte) ([]byte, error) {
 	if c.tokenProvider == nil {
 		return nil, errors.New("token provider is not configured")
@@ -856,6 +925,14 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		Attempt:     maxAttempts,
 		MaxAttempts: maxAttempts,
 	})
+
+	// Route allowlisted shared GET endpoints through the Cloudflare Worker edge cache first,
+	// falling back seamlessly to direct 42 API calls on any proxy error.
+	if method == http.MethodGet && c.isSharedCacheablePath(path) {
+		if cachedBody, ok := c.tryEdgeCacheGet(ctx, path, token); ok {
+			return cachedBody, nil
+		}
+	}
 
 	refreshedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {

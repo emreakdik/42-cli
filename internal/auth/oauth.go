@@ -2,6 +2,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -16,6 +17,7 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -217,6 +219,193 @@ func (c *Client) Login(ctx context.Context, cfg *config.Config, openBrowser func
 	case res := <-resCh:
 		return res.tok, res.err
 	}
+}
+
+// LoginViaBroker executes one-click OAuth2 login through the hosted 42-cli auth broker
+// using an ephemeral loopback callback port (127.0.0.1:0) and POST form token delivery.
+func (c *Client) LoginViaBroker(ctx context.Context, brokerURL string, openBrowser func(string) error, out io.Writer) (*config.Token, error) {
+	base := strings.TrimRight(strings.TrimSpace(brokerURL), "/")
+	if base == "" {
+		return nil, errors.New("broker URL is required")
+	}
+
+	state, err := GenerateState()
+	if err != nil {
+		return nil, err
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen on local callback port: %w", err)
+	}
+	defer ln.Close()
+
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok || tcpAddr.Port <= 0 {
+		return nil, errors.New("could not determine local callback port")
+	}
+
+	loginURL := fmt.Sprintf("%s/auth/login?state=%s&port=%d", base, url.QueryEscape(state), tcpAddr.Port)
+
+	type result struct {
+		tok *config.Token
+		err error
+	}
+	resCh := make(chan result, 1)
+	var once sync.Once
+	deliver := func(tok *config.Token, err error) {
+		once.Do(func() {
+			resCh <- result{tok: tok, err: err}
+		})
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeCallbackHTML(w, http.StatusMethodNotAllowed, "42-cli Authentication Failed", "Expected POST callback from auth broker.")
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		if err := r.ParseForm(); err != nil {
+			writeCallbackHTML(w, http.StatusBadRequest, "42-cli Authentication Failed", "Invalid callback payload.")
+			deliver(nil, fmt.Errorf("parse broker callback form: %w", err))
+			return
+		}
+
+		gotState := strings.TrimSpace(r.PostFormValue("state"))
+		if len(gotState) != len(state) || subtle.ConstantTimeCompare([]byte(gotState), []byte(state)) != 1 {
+			writeCallbackHTML(w, http.StatusBadRequest, "42-cli Authentication Failed", "Invalid OAuth state parameter. Please retry login.")
+			deliver(nil, errors.New("oauth state mismatch"))
+			return
+		}
+
+		accessToken := strings.TrimSpace(r.PostFormValue("access_token"))
+		if accessToken == "" {
+			writeCallbackHTML(w, http.StatusBadRequest, "42-cli Authentication Failed", "Missing access token.")
+			deliver(nil, errors.New("missing access_token in broker callback"))
+			return
+		}
+
+		expiresIn, _ := strconv.Atoi(strings.TrimSpace(r.PostFormValue("expires_in")))
+		if expiresIn <= 0 {
+			expiresIn = 7200
+		}
+		createdAtSec, _ := strconv.ParseInt(strings.TrimSpace(r.PostFormValue("created_at")), 10, 64)
+		baseTime := time.Now()
+		if createdAtSec > 0 {
+			baseTime = time.Unix(createdAtSec, 0)
+		}
+		tokType := strings.TrimSpace(r.PostFormValue("token_type"))
+		if tokType == "" {
+			tokType = "bearer"
+		}
+
+		tok := &config.Token{
+			AccessToken:  accessToken,
+			RefreshToken: strings.TrimSpace(r.PostFormValue("refresh_token")),
+			TokenType:    tokType,
+			ExpiresAt:    baseTime.Add(time.Duration(expiresIn) * time.Second),
+			Scopes:       strings.Fields(r.PostFormValue("scope")),
+		}
+
+		writeCallbackHTML(w, http.StatusOK, "42-cli Authenticated", "You are logged in to 42 Intra. You can close this browser tab and return to your terminal.")
+		deliver(tok, nil)
+	})
+
+	srv := &http.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			serveErr <- err
+		}
+	}()
+	defer func() {
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutdownCtx)
+	}()
+
+	if out != nil {
+		fmt.Fprintf(out, "Open this URL in your browser to sign in to 42-cli:\n%s\n\nWaiting for browser authorization...\n", loginURL)
+	}
+	if openBrowser != nil {
+		if err := openBrowser(loginURL); err != nil && out != nil {
+			fmt.Fprintf(out, "Could not open browser automatically (%v). Please open the URL above manually.\n", err)
+		}
+	}
+
+	select {
+	case <-ctx.Done():
+		return nil, fmt.Errorf("authentication canceled: %w", ctx.Err())
+	case err := <-serveErr:
+		return nil, fmt.Errorf("callback server error: %w", err)
+	case res := <-resCh:
+		return res.tok, res.err
+	}
+}
+
+// RefreshViaBroker refreshes an expired access token via the hosted 42-cli auth broker.
+func (c *Client) RefreshViaBroker(ctx context.Context, brokerURL, refreshToken string) (*config.Token, error) {
+	base := strings.TrimRight(strings.TrimSpace(brokerURL), "/")
+	if base == "" {
+		return nil, errors.New("broker URL is required")
+	}
+	refreshToken = strings.TrimSpace(refreshToken)
+	if refreshToken == "" {
+		return nil, errors.New("refresh token is empty")
+	}
+
+	payload, err := json.Marshal(map[string]string{"refresh_token": refreshToken})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/auth/refresh", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("build broker refresh request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "42-cli/"+version.Version)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("broker refresh request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read broker refresh response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("broker refresh failed (HTTP %d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var tr tokenResponse
+	if err := json.Unmarshal(body, &tr); err != nil {
+		return nil, fmt.Errorf("decode broker refresh response: %w", err)
+	}
+	if tr.AccessToken == "" {
+		return nil, errors.New("broker refresh response missing access_token")
+	}
+	baseTime := time.Now()
+	if tr.CreatedAt > 0 {
+		baseTime = time.Unix(tr.CreatedAt, 0)
+	}
+	expiresIn := tr.ExpiresIn
+	if expiresIn <= 0 {
+		expiresIn = 7200
+	}
+	return &config.Token{
+		AccessToken:  tr.AccessToken,
+		RefreshToken: tr.RefreshToken,
+		TokenType:    tr.TokenType,
+		ExpiresAt:    baseTime.Add(time.Duration(expiresIn) * time.Second),
+		Scopes:       strings.Fields(tr.Scope),
+	}, nil
 }
 
 // ExchangeCode exchanges an authorization code for an access/refresh token pair.

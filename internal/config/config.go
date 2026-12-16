@@ -18,13 +18,24 @@ const (
 	tokenFileName      = "tokens.json"
 	defaultRedirectURI = "http://localhost:8080/callback"
 	defaultAPIBaseURL  = "https://api.intra.42.fr"
+
+	// AuthModeBroker signs in through the hosted 42-cli OAuth broker (one-click login).
+	AuthModeBroker = "broker"
+	// AuthModeCustom signs in using the student's own 42 OAuth application credentials.
+	AuthModeCustom = "custom"
 )
+
+// DefaultBrokerURL is the hosted Cloudflare Worker URL used for one-click login and shared edge caching.
+// Override via INTRA_AUTH_BROKER_URL or -ldflags at build time.
+var DefaultBrokerURL = "https://42-cli-broker.emreakdik.workers.dev"
 
 // ErrNotFound indicates a config or token file does not yet exist.
 var ErrNotFound = errors.New("not found")
 
 // Config holds the user's 42 API application configuration.
 type Config struct {
+	AuthMode     string   `json:"auth_mode,omitempty"`
+	BrokerURL    string   `json:"broker_url,omitempty"`
 	ClientID     string   `json:"client_id"`
 	ClientSecret string   `json:"client_secret"`
 	RedirectURI  string   `json:"redirect_uri"`
@@ -32,6 +43,30 @@ type Config struct {
 	APIBaseURL   string   `json:"api_base_url"`
 	PDFDir       string   `json:"pdf_dir,omitempty"`
 	Language     string   `json:"language,omitempty"`
+}
+
+// EffectiveBrokerURL resolves the active broker URL (env override > saved config > compiled default).
+func (c Config) EffectiveBrokerURL() string {
+	if env := strings.TrimRight(strings.TrimSpace(os.Getenv("INTRA_AUTH_BROKER_URL")), "/"); env != "" {
+		return env
+	}
+	if cfgURL := strings.TrimRight(strings.TrimSpace(c.BrokerURL), "/"); cfgURL != "" {
+		return cfgURL
+	}
+	return strings.TrimRight(strings.TrimSpace(DefaultBrokerURL), "/")
+}
+
+// IsBrokerMode reports whether this configuration authenticates through the OAuth broker.
+func (c Config) IsBrokerMode() bool {
+	return strings.EqualFold(strings.TrimSpace(c.AuthMode), AuthModeBroker)
+}
+
+// HasAuthConfig reports whether either broker mode or custom app credentials are configured.
+func (c Config) HasAuthConfig() bool {
+	if c.IsBrokerMode() {
+		return c.EffectiveBrokerURL() != ""
+	}
+	return strings.TrimSpace(c.ClientID) != "" && strings.TrimSpace(c.ClientSecret) != ""
 }
 
 // Token holds OAuth2 credentials obtained for the authenticated user.
@@ -54,6 +89,8 @@ func DefaultConfig() Config {
 
 // Normalize fills empty optional fields with defaults and trims whitespace.
 func (c *Config) Normalize() {
+	c.AuthMode = strings.ToLower(strings.TrimSpace(c.AuthMode))
+	c.BrokerURL = strings.TrimRight(strings.TrimSpace(c.BrokerURL), "/")
 	c.ClientID = strings.TrimSpace(c.ClientID)
 	c.ClientSecret = strings.TrimSpace(c.ClientSecret)
 	c.RedirectURI = strings.TrimSpace(c.RedirectURI)

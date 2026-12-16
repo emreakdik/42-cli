@@ -28,6 +28,8 @@ type loginFlags struct {
 	clientID     string
 	clientSecret string
 	redirectURI  string
+	brokerURL    string
+	custom       bool
 	reconfigure  bool
 }
 
@@ -64,6 +66,8 @@ func newAuthLoginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flags.clientID, "client-id", "", "42 API application UID")
 	cmd.Flags().StringVar(&flags.clientSecret, "client-secret", "", "42 API application secret")
 	cmd.Flags().StringVar(&flags.redirectURI, "redirect-uri", "", "OAuth2 redirect URI registered on Intra")
+	cmd.Flags().StringVar(&flags.brokerURL, "broker-url", "", "Hosted 42-cli auth broker URL (overrides default)")
+	cmd.Flags().BoolVar(&flags.custom, "custom", false, "Use your own 42 OAuth application instead of one-click login")
 	cmd.Flags().BoolVar(&flags.reconfigure, "reconfigure", false, "Prompt for new application credentials even if already saved")
 	return cmd
 }
@@ -83,6 +87,9 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 		cfg = &d
 	}
 
+	if flags.brokerURL != "" {
+		cfg.BrokerURL = strings.TrimRight(strings.TrimSpace(flags.brokerURL), "/")
+	}
 	if flags.clientID != "" {
 		cfg.ClientID = flags.clientID
 	}
@@ -93,41 +100,57 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 		cfg.RedirectURI = flags.redirectURI
 	}
 
-	if flags.reconfigure || cfg.ClientID == "" || cfg.ClientSecret == "" {
-		if isInteractiveTTY() {
-			if err := runAuthWizard(cfg, flags, auth.OpenBrowser, copyToClipboard, out); err != nil {
-				return err
-			}
-		} else {
-			reader := bufio.NewReader(in)
-			if err := promptAppCredentials(reader, out, cfg, flags, auth.OpenBrowser); err != nil {
-				return err
-			}
-		}
-	}
-
-	cfg.Normalize()
-	if cfg.ClientID == "" || cfg.ClientSecret == "" {
-		return &UserError{
-			Message: i18n.T("auth.err_creds"),
-			Hint:    i18n.T("auth.err_creds_hint"),
-		}
-	}
-
-	if err := store.SaveConfig(cfg); err != nil {
-		return fmt.Errorf("save config: %w", err)
-	}
+	brokerURL := cfg.EffectiveBrokerURL()
+	explicitCustom := flags.custom || flags.reconfigure || flags.clientID != "" || flags.clientSecret != ""
+	useBroker := brokerURL != "" && !explicitCustom && (cfg.IsBrokerMode() || cfg.ClientID == "" || flags.brokerURL != "")
 
 	okStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
 	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
-	fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.saved_config", store.ConfigPath()))
-	fmt.Fprintln(out, accentStyle.Render("→")+" "+i18n.T("auth.authorizing"))
 
 	loginCtx, cancel := context.WithTimeout(parentCtx, 3*time.Minute)
 	defer cancel()
-
 	authClient := auth.NewClient(nil)
-	tok, err := authClient.Login(loginCtx, cfg, auth.OpenBrowser, out)
+
+	var tok *config.Token
+	if useBroker {
+		cfg.AuthMode = config.AuthModeBroker
+		cfg.BrokerURL = brokerURL
+		cfg.Normalize()
+		if err := store.SaveConfig(cfg); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+		fmt.Fprintln(out, accentStyle.Render("→")+" "+i18n.T("auth.authorizing"))
+		tok, err = authClient.LoginViaBroker(loginCtx, brokerURL, auth.OpenBrowser, out)
+	} else {
+		cfg.AuthMode = config.AuthModeCustom
+		if flags.reconfigure || flags.custom || cfg.ClientID == "" || cfg.ClientSecret == "" {
+			if isInteractiveTTY() {
+				if err := runAuthWizard(cfg, flags, auth.OpenBrowser, copyToClipboard, out); err != nil {
+					return err
+				}
+			} else {
+				reader := bufio.NewReader(in)
+				if err := promptAppCredentials(reader, out, cfg, flags, auth.OpenBrowser); err != nil {
+					return err
+				}
+			}
+		}
+
+		cfg.Normalize()
+		if cfg.ClientID == "" || cfg.ClientSecret == "" {
+			return &UserError{
+				Message: i18n.T("auth.err_creds"),
+				Hint:    i18n.T("auth.err_creds_hint"),
+			}
+		}
+
+		if err := store.SaveConfig(cfg); err != nil {
+			return fmt.Errorf("save config: %w", err)
+		}
+		fmt.Fprintln(out, okStyle.Render("✓")+" "+i18n.T("auth.saved_config", store.ConfigPath()))
+		fmt.Fprintln(out, accentStyle.Render("→")+" "+i18n.T("auth.authorizing"))
+		tok, err = authClient.Login(loginCtx, cfg, auth.OpenBrowser, out)
+	}
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return &UserError{

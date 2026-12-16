@@ -77,7 +77,7 @@ func storeNeedsLogin(store *config.Store) bool {
 		return true
 	}
 	cfg, err := store.LoadConfig()
-	if err != nil || cfg.ClientID == "" || cfg.ClientSecret == "" {
+	if err != nil || !cfg.HasAuthConfig() {
 		return true
 	}
 	tok, err := store.LoadToken()
@@ -248,7 +248,12 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 		}
 	}
 
-	refreshed, err := p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
+	var refreshed *config.Token
+	if p.cfg.IsBrokerMode() {
+		refreshed, err = p.authClient.RefreshViaBroker(ctx, p.cfg.EffectiveBrokerURL(), tok.RefreshToken)
+	} else {
+		refreshed, err = p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
+	}
 	if err != nil {
 		return "", &UserError{
 			Message: "Could not refresh your expired 42 Intra session.",
@@ -284,7 +289,12 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 		}
 	}
 
-	refreshed, err := p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
+	var refreshed *config.Token
+	if p.cfg.IsBrokerMode() {
+		refreshed, err = p.authClient.RefreshViaBroker(ctx, p.cfg.EffectiveBrokerURL(), tok.RefreshToken)
+	} else {
+		refreshed, err = p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
+	}
 	if err != nil {
 		return "", &UserError{
 			Message: "Could not refresh your 42 Intra session.",
@@ -334,6 +344,11 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		api.WithCache(apiCache),
 		api.WithNoCache(opts != nil && opts.noCache),
 		api.WithTokenProvider(provider),
+	}
+	if cfg.IsBrokerMode() {
+		if brokerURL := cfg.EffectiveBrokerURL(); brokerURL != "" {
+			clientOpts = append(clientOpts, api.WithCacheProxyURL(brokerURL))
+		}
 	}
 	if opts == nil || !opts.jsonOut {
 		if sp := getOrInitStderrSpinner(); sp != nil {
