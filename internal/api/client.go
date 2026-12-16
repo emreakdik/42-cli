@@ -44,6 +44,7 @@ const (
 	ttlCursusProjects  = 15 * time.Minute
 	ttlGraphData       = 60 * time.Minute
 	ttlActiveLocations = 30 * time.Second
+	ttlProjectPeers    = 1 * time.Minute
 )
 
 var missingScopeRe = regexp.MustCompile(`need the following scopes:\s*\[([^\]]+)\]`)
@@ -515,6 +516,59 @@ func (c *Client) GetProjectAttachments(ctx context.Context, projectID int) ([]At
 		return nil, fmt.Errorf("get attachments for project %d: %w", projectID, err)
 	}
 	return atts, nil
+}
+
+// GetProjectUsersByCampus fetches students registered for projectID in campusID with the given statuses
+// (e.g. "searching_a_group,creating_group") via GET /v2/projects/:id/projects_users.
+func (c *Client) GetProjectUsersByCampus(ctx context.Context, projectID, campusID int, statuses []string) ([]ProjectUserEntry, error) {
+	if projectID <= 0 {
+		return nil, errors.New("project id must be positive")
+	}
+	if campusID <= 0 {
+		return nil, errors.New("campus id must be positive")
+	}
+
+	var statusParam string
+	if len(statuses) > 0 {
+		cleaned := make([]string, 0, len(statuses))
+		for _, s := range statuses {
+			if t := strings.TrimSpace(s); t != "" {
+				cleaned = append(cleaned, t)
+			}
+		}
+		statusParam = strings.Join(cleaned, ",")
+	}
+
+	cacheKey := fmt.Sprintf("PROJECT_PEERS:%s/v2/projects/%d/projects_users?campus=%d&status=%s", c.baseURL, projectID, campusID, statusParam)
+	var all []ProjectUserEntry
+	if c.cache != nil && !c.noCache {
+		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
+			return all, nil
+		}
+	}
+
+	const pageSize = 100
+	const maxPages = 5
+	for page := 1; page <= maxPages; page++ {
+		q := fmt.Sprintf("filter[campus]=%d&filter[marked]=false&page[size]=%d&page[number]=%d", campusID, pageSize, page)
+		if statusParam != "" {
+			q += "&filter[status]=" + url.QueryEscape(statusParam)
+		}
+		path := fmt.Sprintf("/v2/projects/%d/projects_users?%s", projectID, q)
+		var batch []ProjectUserEntry
+		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
+			return nil, fmt.Errorf("get project %d peers for campus %d (page %d): %w", projectID, campusID, page, err)
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	if c.cache != nil {
+		_ = c.cache.Set(cacheKey, all, ttlProjectPeers)
+	}
+	return all, nil
 }
 
 // GetUserProjectsUsers fetches up to 100 project registrations for a user.

@@ -172,6 +172,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	addGrouped(groupProfile, newMeCmd(opts))
 	addGrouped(groupProfile, newUserCmd(opts))
 	addGrouped(groupProfile, newSearchCmd(opts))
+	addGrouped(groupProfile, newPeersCmd(opts))
 
 	addGrouped(groupProjects, newProjectCmd(opts))
 	addGrouped(groupProjects, newEvalCmd(opts))

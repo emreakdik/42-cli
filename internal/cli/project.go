@@ -46,6 +46,7 @@ func newProjectCmd(opts *rootOptions) *cobra.Command {
 	cmd.AddCommand(
 		newProjectListCmd(opts),
 		newProjectNextCmd(opts),
+		newProjectPeersCmd(opts),
 		newProjectInfoCmd(opts),
 		newProjectCloneCmd(opts),
 		newProjectRegisterCmd(opts),

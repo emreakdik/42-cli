@@ -14,6 +14,7 @@
 - **Peer Evaluations (`intra eval`):** List upcoming or past evaluations with scores, flags, and comments, and clone peer Vogsphere repositories with one command.
 - **Campus Events (`intra event`):** Browse cursus-filtered campus events, check capacity, and register or unregister directly from the terminal.
 - **Interactive Campus Cluster Map (`intra cluster`):** Responsive auto-fit desk grid showing active students in your campus clusters with desk IDs, logins, display names, session durations, live refresh (`r`), zoom modes (`z`), student detail cards (`Enter`), browser profile links (`o`), and `--plain` static output.
+- **Group Project Peer Finder (`intra peers`):** Finds teammates in your campus who are registered for a group project and still searching or have an unlocked open team, sorts students currently seated in the cluster first, and lets you inspect profiles (`Enter`) or open them in Intra (`o`).
 - **Student Search & 42 Norm (`intra search`, `intra user`, `intra norm`):** Look up peers by login prefix (globally or within your campus) and download/cache official 42 Norm PDFs and project subjects.
 - **42 Cluster Friendly (No `sudo` Required):** Builds a static `CGO_ENABLED=0` binary installed into `~/.local/bin/intra`, enforces `1.5 req/s` rate limiting below Intra's `2 req/s` cap, caches responses in `~/.cache/42-cli/`, and stores OAuth2 tokens at `~/.config/42-cli/` with `0600` permissions.
 
@@ -87,6 +88,7 @@ intra dashboard              # Explicit subcommand (aliases: ui, tui)
 intra me                     # Show your profile, logtime, level bar, evals, and skills
 intra user <login>           # Inspect another 42 student's profile
 intra search <query>         # Search students by login prefix (-c campus, -l static list)
+intra peers [project]        # Interactive teammate finder for campus group projects (--online, --solo-only, --plain)
 ```
 
 ### Projects & 42 Norm

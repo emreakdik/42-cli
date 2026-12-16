@@ -459,6 +459,34 @@ type LocationUser struct {
 	Image       UserImage `json:"image"`
 }
 
+// ProjectUserEntry represents an item returned by GET /v2/projects/:id/projects_users,
+// including the embedded student summary and any teams they belong to.
+type ProjectUserEntry struct {
+	ID            int            `json:"id"`
+	Occurrence    int            `json:"occurrence"`
+	FinalMark     *int           `json:"final_mark"`
+	Status        string         `json:"status"`
+	Validated     *bool          `json:"validated?"`
+	CurrentTeamID *int           `json:"current_team_id"`
+	Marked        bool           `json:"marked"`
+	CursusIDs     []int          `json:"cursus_ids"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at"`
+	Project       ProjectRef     `json:"project"`
+	User          ProjectUserRef `json:"user"`
+	Teams         []Team         `json:"teams"`
+}
+
+// ProjectUserRef holds summary student fields embedded in /v2/projects/:id/projects_users.
+type ProjectUserRef struct {
+	ID          int     `json:"id"`
+	Login       string  `json:"login"`
+	DisplayName string  `json:"displayname"`
+	Location    *string `json:"location"`
+	Active      *bool   `json:"active?"`
+	URL         string  `json:"url"`
+}
+
 // APIError represents a non-2xx HTTP response returned by the 42 API.
 type APIError struct {
 	StatusCode      int

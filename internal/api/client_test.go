@@ -764,3 +764,66 @@ func TestClientRetryOnSlowTimeout5xxAndObserver(t *testing.T) {
 		t.Fatalf("expected exactly 1 POST attempt on 502, got %d", postAttempts.Load())
 	}
 }
+
+func TestClientGetProjectUsersByCampus(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/projects/1331/projects_users" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("filter[campus]") != "50" {
+			http.Error(w, "expected campus=50", http.StatusBadRequest)
+			return
+		}
+		if r.URL.Query().Get("filter[status]") != "searching_a_group,creating_group" {
+			http.Error(w, "unexpected status filter", http.StatusBadRequest)
+			return
+		}
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode([]ProjectUserEntry{
+			{
+				ID:     10,
+				Status: "searching_a_group",
+				User:   ProjectUserRef{ID: 101, Login: "peer1", DisplayName: "Peer One"},
+			},
+			{
+				ID:     11,
+				Status: "creating_group",
+				User:   ProjectUserRef{ID: 102, Login: "peer2", DisplayName: "Peer Two"},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	fc := cache.NewFileCache(filepath.Join(t.TempDir(), "cache"))
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(fc),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	if _, err := cl.GetProjectUsersByCampus(context.Background(), 0, 50, nil); err == nil {
+		t.Fatal("expected error for non-positive project id")
+	}
+	if _, err := cl.GetProjectUsersByCampus(context.Background(), 1331, 0, nil); err == nil {
+		t.Fatal("expected error for non-positive campus id")
+	}
+
+	entries, err := cl.GetProjectUsersByCampus(context.Background(), 1331, 50, []string{"searching_a_group", "creating_group"})
+	if err != nil {
+		t.Fatalf("GetProjectUsersByCampus failed: %v", err)
+	}
+	if len(entries) != 2 || entries[0].User.Login != "peer1" {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+	// Second call hits cache.
+	if _, err := cl.GetProjectUsersByCampus(context.Background(), 1331, 50, []string{"searching_a_group", "creating_group"}); err != nil {
+		t.Fatalf("cached GetProjectUsersByCampus failed: %v", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 HTTP hit with caching, got %d", hits.Load())
+	}
+}

@@ -14,6 +14,7 @@
 - **Akran Değerlendirmeleri (`intra eval`):** Yaklaşan ve geçmiş değerlendirmeleri puan, flag ve yorumlarla listeler; peer repolarını tek komutla klonlar.
 - **Kampüs Etkinlikleri (`intra event`):** Cursus filtreli kampüs etkinliklerini, kontenjan durumunu görüntüler; doğrudan terminalden kayıt olur veya kaydı iptal eder.
 - **Etkileşimli Kampüs Cluster Haritası (`intra cluster`):** Kampüsünüzdeki aktif öğrencileri masa ID, login, ad soyad ve oturum süresiyle dinamik ızgarada gösterir; terminale otomatik sığar (`z` ile zoom), canlı yenileme (`r`), öğrenci detay kartı (`Enter`), tarayıcıda Intra profil açma (`o`) ve `--plain` statik çıktı destekler.
+- **Grup Projesi Takım Arkadaşı Bulucu (`intra peers`):** Kampüsünüzde aynı grup projesine kayıtlı olup takım arayan veya açık takımı olan öğrencileri (cluster'da aktif olanlar en üstte olacak şekilde) etkileşimli listede gösterir; `Enter` ile profil kartını, `o` ile Intra sayfasını açar.
 - **Öğrenci Arama & 42 Norm (`intra search`, `intra user`, `intra norm`):** Öğrencileri login ön ekine göre (global veya kendi kampüsünde) arar; resmi 42 Norm PDF'ini ve proje subject'lerini indirip önbelleğe alır.
 - **42 Okul Bilgisayarlarına Uygun (`sudo` Gerektirmez):** `CGO_ENABLED=0` statik binary olarak `~/.local/bin/intra` konumuna kurulur; Intra'nın `2 req/s` sınırının altında `1.5 req/s` hız sınırı uygular, yanıtları `~/.cache/42-cli/` içinde önbelleğe alır ve OAuth2 token'larını `~/.config/42-cli/` altında `0600` izniyle saklar.
 
@@ -87,6 +88,7 @@ intra dashboard              # Doğrudan alt komut (kısayollar: ui, tui)
 intra me                     # Profilini, logtime, level çubuğunu, eval ve yeteneklerini göster
 intra user <login>           # Başka bir 42 öğrencisinin profilini görüntüle
 intra search <sorgu>         # Login ön ekine göre öğrenci ara (-c kampüs, -l statik liste)
+intra peers [proje]          # Kampüsünde grup projesi takım arkadaşı bul (--online, --solo-only, --plain)
 ```
 
 ### Projeler & 42 Norm
