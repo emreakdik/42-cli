@@ -152,10 +152,6 @@ Her komutta kullanılabilen genel bayraklar: `--no-cache` · `--json` · `--debu
 
 ---
 
-## İlgili Projeler
-
-- **[42ExamPractice](https://github.com/emreakdik/42ExamPractice)** — 42 sınavlarına daha iyi hazırlanmana yardımcı olmak için tasarlanmış pratik kabuğu.
-
 ## Katkıda Bulunma
 
 Geri bildirim, hata bildirimi, yeni fikirler ve çeviriler her zaman memnuniyetle karşılanır — issue açabilir veya pull request gönderebilirsin.

@@ -152,10 +152,6 @@ Options globales disponibles sur chaque commande : `--no-cache` · `--json` · `
 
 ---
 
-## Projets associés
-
-- **[42ExamPractice](https://github.com/emreakdik/42ExamPractice)** — Un shell d'entraînement conçu pour mieux préparer les examens 42.
-
 ## Contribuer
 
 Retours, rapports de bugs, idées et traductions sont toujours les bienvenus — n'hésitez pas à ouvrir une issue ou une pull request.

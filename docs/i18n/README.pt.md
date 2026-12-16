@@ -152,10 +152,6 @@ Flags globais disponíveis em todos os comandos: `--no-cache` · `--json` · `--
 
 ---
 
-## Projetos relacionados
-
-- **[42ExamPractice](https://github.com/emreakdik/42ExamPractice)** — Um shell de prática feito para ajudar você a se preparar melhor para os exames da 42.
-
 ## Contribuir
 
 Sugestões, relatos de bugs, ideias e traduções são sempre bem-vindos — fique à vontade para abrir uma issue ou enviar um pull request.
