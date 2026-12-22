@@ -313,7 +313,23 @@ const (
 	ringOuter   = 99
 )
 
-var commonCoreRankRe = regexp.MustCompile(`^common-core-rank-(\d+)$`)
+var (
+	commonCoreRankRe = regexp.MustCompile(`^common-core-rank-(\d+)$`)
+	examRankRe       = regexp.MustCompile(`^exam-rank-(\d+)$`)
+	examQueryRe      = regexp.MustCompile(`^exam[-_\s]*(?:rank[-_\s]*)?0?([0-6])$`)
+)
+
+func examRankFromBase(base string) (int, bool) {
+	m := examRankRe.FindStringSubmatch(base)
+	if len(m) != 2 {
+		return 0, false
+	}
+	r, err := strconv.Atoi(m[1])
+	if err != nil || r < 0 || r > 6 {
+		return 0, false
+	}
+	return r, true
+}
 
 type rankedProject struct {
 	Project api.Project `json:"project"`
@@ -355,9 +371,6 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 
 	var sessionIDs []int
 	for _, p := range all {
-		if p.Exam {
-			continue
-		}
 		if sid := globalSessionID(p); sid > 0 {
 			sessionIDs = append(sessionIDs, sid)
 		}
@@ -684,14 +697,6 @@ func diagnoseRegisterBlock(
 	rawReason, name, slug, intraURL string,
 	cause error,
 ) *UserError {
-	if proj != nil && proj.Exam {
-		return &UserError{
-			Message: fmt.Sprintf("%s is an exam and cannot be registered as a project.", name),
-			Hint:    "Register for exams from the Intra events/exams page.",
-			Cause:   cause,
-		}
-	}
-
 	cursusID := primaryCursusID(me)
 	campusID := 0
 	campusName := ""
@@ -700,7 +705,7 @@ func diagnoseRegisterBlock(
 		campusName = me.Campus[0].Name
 	}
 
-	if proj != nil && campusID > 0 && !hasStrictCampusSession(proj.ProjectSessions, campusID, cursusID) {
+	if proj != nil && campusID > 0 && !isProjectAvailableAtCampus(*proj, campusID, cursusID) {
 		msg := fmt.Sprintf("%s is not available at your campus.", name)
 		if campusName != "" {
 			msg = fmt.Sprintf("%s is not available at your campus (%s).", name, campusName)
@@ -734,6 +739,11 @@ func diagnoseRegisterBlock(
 		}
 
 		projRing := coordRing
+		if proj.Exam {
+			if r, ok := examRankFromBase(base); ok {
+				projRing = r
+			}
+		}
 		if is42Next {
 			if r, ok := nextTrackRing(base); ok {
 				projRing = r
@@ -774,6 +784,15 @@ func diagnoseRegisterBlock(
 			Message: fmt.Sprintf("Could not register for %s.", name),
 			Detail:  cleaned,
 			Hint:    fmt.Sprintf("Check project requirements on Intra ('intra project open %s').", slug),
+			Cause:   cause,
+		}
+	}
+
+	if proj != nil && proj.Exam {
+		return &UserError{
+			Message: fmt.Sprintf("%s is an exam and could not be registered directly from the CLI.", name),
+			Detail:  fmt.Sprintf("Intra page: %s", intraURL),
+			Hint:    fmt.Sprintf("Subscribe to the exam on Intra ('intra project open %s' or re-run with --open).", slug),
 			Cause:   cause,
 		}
 	}
@@ -992,15 +1011,24 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 		}, nil
 	}
 
+	campusID := 0
+	if len(me.Campus) > 0 {
+		campusID = me.Campus[0].ID
+	}
+	is42Next := false
+	if quests, qErr := client.GetUserQuestsUsers(ctx, me.ID); qErr == nil {
+		_, is42Next = userCurrentRing(quests)
+	}
+
 	if reg, err := client.GetRegisterableProjects(ctx, me.ID); err == nil && len(reg) > 0 {
-		if p := matchProject(reg, q); p != nil {
+		if p := matchCampusProject(reg, q, campusID, primaryID, is42Next); p != nil {
 			return &resolvedProject{ID: p.ID, Slug: p.Slug, Name: p.Name}, nil
 		}
 	}
 
 	if primaryID > 0 {
 		if cursusProjs, err := client.GetCursusProjects(ctx, primaryID); err == nil && len(cursusProjs) > 0 {
-			if p := matchProject(cursusProjs, q); p != nil {
+			if p := matchCampusProject(cursusProjs, q, campusID, primaryID, is42Next); p != nil {
 				return &resolvedProject{ID: p.ID, Slug: p.Slug, Name: p.Name}, nil
 			}
 		}
@@ -1070,14 +1098,29 @@ func matchProjectUser(list []api.ProjectUser, query string, primaryCursus int) *
 }
 
 func matchProject(list []api.Project, query string) *api.Project {
+	return matchCampusProject(list, query, 0, 0, false)
+}
+
+func matchCampusProject(list []api.Project, query string, campusID, cursusID int, is42Next bool) *api.Project {
 	normQ := normalizeProjectKey(query)
 	bestIdx := -1
 	bestScore := 0
+	bestCampusTier := -1
+	bestTrackScore := -1
 
 	for i := range list {
 		score := scoreProjectMatch(list[i].Slug, list[i].Name, query, normQ)
-		if score > bestScore {
+		if score == 0 {
+			continue
+		}
+		campusTier := projectCampusTier(list[i], campusID, cursusID)
+		trackScore := slugTrackScore(list[i].Slug, is42Next)
+		if score > bestScore ||
+			(score == bestScore && campusTier > bestCampusTier) ||
+			(score == bestScore && campusTier == bestCampusTier && trackScore > bestTrackScore) {
 			bestScore = score
+			bestCampusTier = campusTier
+			bestTrackScore = trackScore
 			bestIdx = i
 		}
 	}
@@ -1085,6 +1128,16 @@ func matchProject(list []api.Project, query string) *api.Project {
 		return &list[bestIdx]
 	}
 	return nil
+}
+
+func projectCampusTier(p api.Project, campusID, cursusID int) int {
+	if hasStrictCampusSession(p.ProjectSessions, campusID, cursusID) {
+		return 2
+	}
+	if isProjectAvailableAtCampus(p, campusID, cursusID) {
+		return 1
+	}
+	return 0
 }
 
 func scoreProjectMatch(slug, name, rawQuery, normQuery string) int {
@@ -1099,6 +1152,13 @@ func scoreProjectMatch(slug, name, rawQuery, normQuery string) int {
 	}
 	if suffix := stripProjectPrefix(strings.ToLower(slug)); normalizeProjectKey(suffix) == normQuery {
 		return 75
+	}
+	if m := examQueryRe.FindStringSubmatch(strings.ToLower(strings.TrimSpace(rawQuery))); len(m) == 2 {
+		if wantRank, err := strconv.Atoi(m[1]); err == nil {
+			if gotRank, ok := examRankFromBase(normalizeProjectKey(stripProjectPrefix(strings.ToLower(slug)))); ok && gotRank == wantRank {
+				return 75
+			}
+		}
 	}
 	if normalizeProjectKey(slug) == normQuery {
 		return 70
@@ -1205,6 +1265,9 @@ func pickProjectForAction(ctx context.Context, client *api.Client, me *api.User,
 		title = dynamicTitle
 		for _, rp := range candidates {
 			badge := fmt.Sprintf("%s · %d XP", formatRingBadge(rp.Ring), rp.Project.Difficulty)
+			if rp.Project.Exam && rp.Project.Difficulty == 0 {
+				badge = fmt.Sprintf("%s · Exam", formatRingBadge(rp.Ring))
+			}
 			items = append(items, PickerItem{
 				Title:    rp.Project.Name,
 				Subtitle: rp.Project.Slug,
@@ -1317,7 +1380,7 @@ func userCurrentRing(quests []api.QuestUser) (ring int, is42Next bool) {
 		}
 	}
 
-	if commonCoreDone {
+	if commonCoreDone || maxValidatedRank >= 6 {
 		return ringOuter, is42Next
 	}
 	return maxValidatedRank + 1, is42Next
@@ -1328,7 +1391,7 @@ func ringFromCoordinates(coords []float64) int {
 		return ringUnknown
 	}
 	dist := math.Hypot(coords[0]-3000.0, coords[1]-3000.0)
-	if dist > 1050.0 {
+	if dist > 1025.0 {
 		return ringOuter
 	}
 	ring := int(math.Round(dist / 166.0))
@@ -1373,6 +1436,48 @@ func hasStrictCampusSession(sessions []api.ProjectSession, campusID, cursusID in
 	return false
 }
 
+func hasExamCampusSession(sessions []api.ProjectSession, campusID, cursusID int) bool {
+	hasCampusOverride := false
+	hasGlobalSub := false
+
+	for _, s := range sessions {
+		cursusOK := s.CursusID == nil || cursusID == 0 || *s.CursusID == cursusID
+		if !cursusOK {
+			continue
+		}
+		if campusID > 0 && s.CampusID != nil && *s.CampusID == campusID {
+			if s.IsSubscriptable {
+				return true
+			}
+			hasCampusOverride = true
+			continue
+		}
+		if s.CampusID == nil && s.IsSubscriptable {
+			hasGlobalSub = true
+		}
+	}
+	if hasCampusOverride {
+		return false
+	}
+	return hasGlobalSub
+}
+
+func isProjectAvailableAtCampus(p api.Project, campusID, cursusID int) bool {
+	if p.Exam {
+		return hasExamCampusSession(p.ProjectSessions, campusID, cursusID)
+	}
+	return hasStrictCampusSession(p.ProjectSessions, campusID, cursusID)
+}
+
+func shouldPreferProjectCandidate(newProj, existingProj api.Project, campusID, cursusID int, is42Next bool) bool {
+	newStrict := hasStrictCampusSession(newProj.ProjectSessions, campusID, cursusID)
+	existingStrict := hasStrictCampusSession(existingProj.ProjectSessions, campusID, cursusID)
+	if newStrict != existingStrict {
+		return newStrict
+	}
+	return shouldPreferCandidate(newProj.Slug, existingProj.Slug, is42Next)
+}
+
 func classifyCampusProjects(
 	cursusProjects []api.Project,
 	enrolled []api.ProjectUser,
@@ -1396,9 +1501,6 @@ func classifyCampusProjects(
 
 	ringByBaseName := make(map[string]int, len(cursusProjects))
 	for _, p := range cursusProjects {
-		if p.Exam {
-			continue
-		}
 		if r := ringFromCoordinates(coordBySession[globalSessionID(p)]); r != ringUnknown {
 			base := normalizeProjectKey(stripProjectPrefix(p.Slug))
 			if _, exists := ringByBaseName[base]; !exists {
@@ -1412,9 +1514,6 @@ func classifyCampusProjects(
 	var order []string
 
 	for _, p := range cursusProjects {
-		if p.Exam {
-			continue
-		}
 		if _, ok := enrolledIDs[p.ID]; ok {
 			continue
 		}
@@ -1428,13 +1527,18 @@ func classifyCampusProjects(
 					continue
 				}
 			}
-			if !hasStrictCampusSession(p.ProjectSessions, campusID, cursusID) {
+			if !isProjectAvailableAtCampus(p, campusID, cursusID) {
 				continue
 			}
 		}
 
 		coordRing := ringFromCoordinates(coordBySession[globalSessionID(p)])
 		ring := coordRing
+		if p.Exam {
+			if r, ok := examRankFromBase(base); ok {
+				ring = r
+			}
+		}
 		if !includeAll {
 			if is42Next {
 				if r, ok := nextTrackRing(base); ok {
@@ -1465,7 +1569,7 @@ func classifyCampusProjects(
 
 		rp := rankedProject{Project: p, Ring: ring}
 		if existing, exists := dedup[base]; exists {
-			if shouldPreferCandidate(p.Slug, existing.Project.Slug, is42Next) {
+			if shouldPreferProjectCandidate(p, existing.Project, campusID, cursusID, is42Next) {
 				if rp.Ring == ringUnknown {
 					rp.Ring = existing.Ring
 				}
@@ -1503,6 +1607,9 @@ func classifyCampusProjects(
 }
 
 func nextTrackRing(base string) (int, bool) {
+	if r, ok := examRankFromBase(base); ok {
+		return r, true
+	}
 	if strings.HasPrefix(base, "python-module-") {
 		return 2, true
 	}
@@ -1829,7 +1936,11 @@ func renderProjectNextGrouped(res *nextProjectsResult, showAll bool, width int) 
 			if showSlug {
 				row += "  " + mutedStyle.Render(truncatePad(p.Slug, slugW))
 			}
-			row += "  " + boldStyle.Render(fmt.Sprintf("%5d XP", p.Difficulty))
+			right := fmt.Sprintf("%5d XP", p.Difficulty)
+			if p.Exam && p.Difficulty == 0 {
+				right = fmt.Sprintf("%8s", "EXAM")
+			}
+			row += "  " + boldStyle.Render(right)
 			sections = append(sections, row)
 		}
 	}
@@ -1860,11 +1971,15 @@ func renderProjectNextGrouped(res *nextProjectsResult, showAll bool, width int) 
 
 	for _, rp := range res.OtherCampusProjects[:limit] {
 		p := rp.Project
+		right := fmt.Sprintf("%5d XP", p.Difficulty)
+		if p.Exam && p.Difficulty == 0 {
+			right = fmt.Sprintf("%8s", "EXAM")
+		}
 		row := fmt.Sprintf("  %s %s  %s  %s",
 			accentStyle.Render("○"),
 			valueStyle.Render(truncatePad(p.Name, nameW)),
 			mutedStyle.Render(truncatePad(formatRingBadge(rp.Ring), badgeW)),
-			boldStyle.Render(fmt.Sprintf("%5d XP", p.Difficulty)),
+			boldStyle.Render(right),
 		)
 		sections = append(sections, row)
 	}

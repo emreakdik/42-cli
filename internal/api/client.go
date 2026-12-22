@@ -590,17 +590,42 @@ func (c *Client) GetProjectUsersByCampus(ctx context.Context, projectID, campusI
 	return all, nil
 }
 
-// GetUserProjectsUsers fetches up to 100 project registrations for a user.
+// GetUserProjectsUsers fetches all pages of project registrations for a user and caches the combined slice.
 func (c *Client) GetUserProjectsUsers(ctx context.Context, userID int) ([]ProjectUser, error) {
 	if userID <= 0 {
 		return nil, errors.New("user id must be positive")
 	}
-	var list []ProjectUser
-	path := fmt.Sprintf("/v2/users/%d/projects_users?page[size]=100", userID)
-	if err := c.getJSON(ctx, path, ttlProfile, &list); err != nil {
-		return nil, fmt.Errorf("get projects_users for user %d: %w", userID, err)
+
+	cacheKey := c.userProjectsAllCacheKey(userID)
+	var all []ProjectUser
+	if c.cache != nil && !c.noCache {
+		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
+			return all, nil
+		}
 	}
-	return list, nil
+
+	const pageSize = 100
+	const maxPages = 5
+	for page := 1; page <= maxPages; page++ {
+		path := fmt.Sprintf("/v2/users/%d/projects_users?page[size]=%d&page[number]=%d", userID, pageSize, page)
+		var batch []ProjectUser
+		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
+			return nil, fmt.Errorf("get projects_users for user %d (page %d): %w", userID, page, err)
+		}
+		all = append(all, batch...)
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	if c.cache != nil {
+		_ = c.cache.Set(cacheKey, all, ttlProfile)
+	}
+	return all, nil
+}
+
+func (c *Client) userProjectsAllCacheKey(userID int) string {
+	return fmt.Sprintf("USER_PROJECTS_ALL:%s/v2/users/%d/projects_users", c.baseURL, userID)
 }
 
 // GetUserProjectTeams fetches the user's teams (and repo_url) for a specific project.
@@ -644,7 +669,7 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 	}
 
 	const pageSize = 100
-	const maxPages = 6
+	const maxPages = 10
 	for page := 1; page <= maxPages; page++ {
 		path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
 		var batch []Project
@@ -776,6 +801,9 @@ func (c *Client) InvalidateCache(paths ...string) {
 }
 
 func (c *Client) invalidateUserProjectCaches(userID int) {
+	if c.cache != nil && userID > 0 {
+		_ = c.cache.Delete(c.userProjectsAllCacheKey(userID))
+	}
 	c.InvalidateCache(
 		"/v2/me",
 		fmt.Sprintf("/v2/users/%d/projects_users?page[size]=100", userID),

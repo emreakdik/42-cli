@@ -320,9 +320,52 @@ func TestDiagnoseRegisterBlock(t *testing.T) {
 	}
 
 	t.Run("1_exam_project", func(t *testing.T) {
-		proj := &api.Project{ID: 1, Name: "Exam Rank 02", Slug: "exam-rank-02", Exam: true}
-		ue := diagnoseRegisterBlock(proj, me, questsClassicR1, nil, "", proj.Name, proj.Slug, intraURL, cause)
+		questsClassicR6 := []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-05"}},
+		}
+		proj := &api.Project{
+			ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06", Exam: true,
+			ProjectSessions: []api.ProjectSession{
+				{ID: 9133, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+			},
+		}
+		ue := diagnoseRegisterBlock(proj, me, questsClassicR6, nil, "", proj.Name, proj.Slug, intraURL, cause)
 		if !strings.Contains(ue.Message, "is an exam") {
+			t.Errorf("unexpected message: %q", ue.Message)
+		}
+		if !strings.Contains(ue.Hint, "--open") || !strings.Contains(ue.Hint, "intra project open") {
+			t.Errorf("expected --open / intra project open hint, got %q", ue.Hint)
+		}
+	})
+
+	t.Run("1b_exam_project_ring_locked", func(t *testing.T) {
+		proj := &api.Project{
+			ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06", Exam: true,
+			ProjectSessions: []api.ProjectSession{
+				{ID: 9133, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+			},
+		}
+		ue := diagnoseRegisterBlock(proj, me, questsClassicR1, nil, "", proj.Name, proj.Slug, intraURL, cause)
+		if !strings.Contains(ue.Message, "it is in Rank 06, and you are currently in Rank 01") {
+			t.Errorf("unexpected message: %q", ue.Message)
+		}
+	})
+
+	t.Run("1c_rank_06_completed_outer_circle_not_rank_07", func(t *testing.T) {
+		questsRank06Done := []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-06"}},
+		}
+		proj := &api.Project{
+			ID: 1338, Name: "libasm", Slug: "libasm",
+			ProjectSessions: []api.ProjectSession{
+				{ID: 14, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+			},
+		}
+		ue := diagnoseRegisterBlock(proj, me, questsRank06Done, []float64{3960, 2468}, "", proj.Name, proj.Slug, intraURL, cause)
+		if strings.Contains(ue.Message, "Rank 07") {
+			t.Errorf("must not report Rank 07 after completing Rank 06, got %q", ue.Message)
+		}
+		if !strings.Contains(ue.Message, "not eligible to register") {
 			t.Errorf("unexpected message: %q", ue.Message)
 		}
 	})

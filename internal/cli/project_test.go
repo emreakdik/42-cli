@@ -134,6 +134,12 @@ func TestUserCurrentRingAndCoordinates(t *testing.T) {
 			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-00"}},
 			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-02"}},
 		}, wantRing: 3},
+		{name: "rank 05 validated enters rank 06", quests: []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-05"}},
+		}, wantRing: 6},
+		{name: "rank 06 validated without common-core enters outer circle", quests: []api.QuestUser{
+			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core-rank-06"}},
+		}, wantRing: ringOuter},
 		{name: "common core validated", quests: []api.QuestUser{
 			{ValidatedAt: &now, Quest: api.Quest{Slug: "common-core"}},
 		}, wantRing: ringOuter},
@@ -156,6 +162,9 @@ func TestUserCurrentRingAndCoordinates(t *testing.T) {
 		{name: "gnl ring 1", coords: []float64{3001, 3165}, want: 1},
 		{name: "minishell ring 3", coords: []float64{3407, 3284}, want: 3},
 		{name: "cub3d ring 4", coords: []float64{2401, 2711}, want: 4},
+		{name: "ft_resume ring 6", coords: []float64{3190, 2028}, want: 6},
+		{name: "ft_transcendence ring 6", coords: []float64{3766, 3639}, want: 6},
+		{name: "unity outer circle", coords: []float64{4039, 3000}, want: ringOuter},
 		{name: "libasm outer", coords: []float64{3960, 2468}, want: ringOuter},
 		{name: "zero coords unknown", coords: []float64{0, 0}, want: ringUnknown},
 	}
@@ -252,12 +261,14 @@ func TestClassifyCampusProjectsDualTracks(t *testing.T) {
 
 func TestRenderProjectNextGroupedResponsive(t *testing.T) {
 	res := &nextProjectsResult{
-		CurrentRing: 1,
+		CurrentRing: 6,
 		CampusName:  "Kocaeli",
 		CurrentRingProjects: []rankedProject{
-			{Project: api.Project{Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577}, Ring: 1},
+			{Project: api.Project{Name: "Exam Rank 06", Slug: "exam-rank-06", Exam: true, Difficulty: 0}, Ring: 6},
+			{Project: api.Project{Name: "Born2beroot", Slug: "born2beroot", Difficulty: 577}, Ring: 6},
 		},
 		OtherCampusProjects: []rankedProject{
+			{Project: api.Project{Name: "Exam Rank 05", Slug: "exam-rank-05", Exam: true, Difficulty: 0}, Ring: 5},
 			{Project: api.Project{Name: "minishell", Slug: "42cursus-minishell", Difficulty: 2814}, Ring: 3},
 			{Project: api.Project{Name: "libasm", Slug: "libasm", Difficulty: 966}, Ring: ringOuter},
 		},
@@ -271,11 +282,157 @@ func TestRenderProjectNextGroupedResponsive(t *testing.T) {
 					t.Errorf("width=%d line %d exceeds width (%d > %d): %q", w, i+1, lw, w, line)
 				}
 			}
-			if !strings.Contains(out, "YOUR RING · RANK 01 (1)") || !strings.Contains(out, "OTHER KOCAELI PROJECTS (2)") {
+			if !strings.Contains(out, "YOUR RING · RANK 06 (2)") || !strings.Contains(out, "OTHER KOCAELI PROJECTS (3)") {
 				t.Errorf("missing expected grouped headers:\n%s", out)
+			}
+			if !strings.Contains(out, "EXAM") {
+				t.Errorf("expected EXAM badge in rendered output:\n%s", out)
 			}
 		})
 	}
+}
+
+func TestClassifyCampusProjectsRank6AndExams(t *testing.T) {
+	campus50 := 50
+	campus31 := 31
+	campus66 := 66
+	campus75 := 75
+	cursus21 := 21
+
+	exam6Classic := api.Project{
+		ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06", Exam: true,
+		ProjectSessions: []api.ProjectSession{
+			{ID: 3310, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 9133, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+			{ID: 9134, CampusID: &campus31, CursusID: &cursus21, IsSubscriptable: true},
+			{ID: 10821, CampusID: &campus66, CursusID: &cursus21, IsSubscriptable: false},
+		},
+	}
+	exam6Next := api.Project{
+		ID: 2712, Name: "Exam Rank 06", Slug: "42next-exam-rank-06", Exam: true,
+		ProjectSessions: []api.ProjectSession{
+			{ID: 15271, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 17307, CampusID: &campus31, CursusID: &cursus21, IsSubscriptable: true},
+		},
+	}
+	transcendence := api.Project{
+		ID: 1337, Name: "ft_transcendence", Slug: "ft_transcendence", Difficulty: 10000,
+		ProjectSessions: []api.ProjectSession{
+			{ID: 3323, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 3324, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		},
+	}
+	unity := api.Project{
+		ID: 2288, Name: "Unity", Slug: "unity", Difficulty: 5000,
+		ProjectSessions: []api.ProjectSession{
+			{ID: 4000, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+			{ID: 4001, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+		},
+	}
+
+	all := []api.Project{exam6Classic, exam6Next, transcendence, unity}
+	coords := map[int][]float64{
+		3323: {3766, 3639}, // ft_transcendence -> dist 997.5 -> Rank 06
+		4000: {4039, 3000}, // Unity -> dist 1039 -> Outer Circle
+	}
+	enrolledTrans := []api.ProjectUser{
+		{Project: api.ProjectRef{ID: 1337, Name: "ft_transcendence", Slug: "ft_transcendence"}},
+	}
+
+	// 1. Classic Rank 6 student with ft_transcendence enrolled sees exam-rank-06 in Rank 06; Unity stays Outer Circle.
+	inRing, other := classifyCampusProjects(all, enrolledTrans, campus50, cursus21, coords, 6, false, false)
+	if len(inRing) != 1 || inRing[0].Project.Slug != "exam-rank-06" || inRing[0].Ring != 6 {
+		t.Fatalf("classic Rank 06 expected [exam-rank-06], got %+v", inRing)
+	}
+	if len(other) != 1 || other[0].Project.Slug != "unity" || other[0].Ring != ringOuter {
+		t.Fatalf("classic other expected [unity Outer], got %+v", other)
+	}
+
+	// 2. Campus without explicit exam-rank-06 session inherits global subscriptable session.
+	inRingGlobal, _ := classifyCampusProjects([]api.Project{exam6Classic, exam6Next}, nil, campus75, cursus21, coords, 6, false, false)
+	if len(inRingGlobal) != 1 || inRingGlobal[0].Project.Slug != "exam-rank-06" {
+		t.Fatalf("campus 75 global fallback expected [exam-rank-06], got %+v", inRingGlobal)
+	}
+
+	// 3. Campus with explicit is_subscriptable: false override excludes exam-rank-06.
+	inRingDisabled, _ := classifyCampusProjects([]api.Project{exam6Classic}, nil, campus66, cursus21, coords, 6, false, false)
+	if len(inRingDisabled) != 0 {
+		t.Fatalf("campus 66 explicit disable expected empty, got %+v", inRingDisabled)
+	}
+
+	// 4. 42next student on campus 50 prefers exam-rank-06 (explicit campus) over 42next-exam-rank-06 (global fallback).
+	inRingNext50, _ := classifyCampusProjects([]api.Project{exam6Classic, exam6Next}, nil, campus50, cursus21, coords, 6, true, false)
+	if len(inRingNext50) != 1 || inRingNext50[0].Project.Slug != "exam-rank-06" {
+		t.Fatalf("42next campus 50 expected explicit exam-rank-06, got %+v", inRingNext50)
+	}
+
+	// 5. 42next student on campus 31 (both explicit) prefers 42next-exam-rank-06.
+	inRingNext31, _ := classifyCampusProjects([]api.Project{exam6Classic, exam6Next}, nil, campus31, cursus21, coords, 6, true, false)
+	if len(inRingNext31) != 1 || inRingNext31[0].Project.Slug != "42next-exam-rank-06" {
+		t.Fatalf("42next campus 31 expected 42next-exam-rank-06, got %+v", inRingNext31)
+	}
+
+	// 6. Already-enrolled exam-rank-06 is excluded from next.
+	enrolledExam := []api.ProjectUser{
+		{Project: api.ProjectRef{ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06"}},
+	}
+	inRingEnrolled, _ := classifyCampusProjects([]api.Project{exam6Classic, exam6Next}, enrolledExam, campus50, cursus21, coords, 6, false, false)
+	if len(inRingEnrolled) != 0 {
+		t.Fatalf("enrolled exam-rank-06 should be excluded, got %+v", inRingEnrolled)
+	}
+}
+
+func TestMatchCampusProjectExamShorthands(t *testing.T) {
+	campus50 := 50
+	campus31 := 31
+	cursus21 := 21
+
+	projs := []api.Project{
+		{
+			ID: 2712, Name: "Exam Rank 06", Slug: "42next-exam-rank-06", Exam: true,
+			ProjectSessions: []api.ProjectSession{
+				{ID: 15271, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+				{ID: 17307, CampusID: &campus31, CursusID: &cursus21, IsSubscriptable: true},
+			},
+		},
+		{
+			ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06", Exam: true,
+			ProjectSessions: []api.ProjectSession{
+				{ID: 3310, CampusID: nil, CursusID: nil, IsSubscriptable: true},
+				{ID: 9133, CampusID: &campus50, CursusID: &cursus21, IsSubscriptable: true},
+				{ID: 9134, CampusID: &campus31, CursusID: &cursus21, IsSubscriptable: true},
+			},
+		},
+	}
+
+	for _, q := range []string{"exam 6", "exam6", "exam-06", "Exam Rank 06"} {
+		t.Run("classic_c50_"+q, func(t *testing.T) {
+			got := matchCampusProject(projs, q, campus50, cursus21, false)
+			if got == nil || got.Slug != "exam-rank-06" {
+				t.Fatalf("query %q on classic campus 50 got %+v, want exam-rank-06", q, got)
+			}
+		})
+		t.Run("next_c50_"+q, func(t *testing.T) {
+			got := matchCampusProject(projs, q, campus50, cursus21, true)
+			if got == nil || got.Slug != "exam-rank-06" {
+				t.Fatalf("query %q on 42next campus 50 got %+v, want exam-rank-06 (explicit campus)", q, got)
+			}
+		})
+		t.Run("next_c31_"+q, func(t *testing.T) {
+			got := matchCampusProject(projs, q, campus31, cursus21, true)
+			if got == nil || got.Slug != "42next-exam-rank-06" {
+				t.Fatalf("query %q on 42next campus 31 got %+v, want 42next-exam-rank-06", q, got)
+			}
+		})
+	}
+	t.Run("exact_slug_wins_over_track_tiebreak", func(t *testing.T) {
+		if got := matchCampusProject(projs, "exam-rank-06", campus31, cursus21, true); got == nil || got.Slug != "exam-rank-06" {
+			t.Fatalf("exact slug exam-rank-06 got %+v, want exam-rank-06", got)
+		}
+		if got := matchCampusProject(projs, "42next-exam-rank-06", campus50, cursus21, false); got == nil || got.Slug != "42next-exam-rank-06" {
+			t.Fatalf("exact slug 42next-exam-rank-06 got %+v, want 42next-exam-rank-06", got)
+		}
+	})
 }
 
 func TestSelectRegisterPickerCandidates(t *testing.T) {

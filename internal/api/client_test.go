@@ -887,3 +887,66 @@ func TestClientEdgeCacheProxyAndFallback(t *testing.T) {
 		t.Fatalf("expected fallback to direct API, got locs=%+v direct=%d err=%v", locs2, directHits.Load(), err)
 	}
 }
+
+func TestClientGetUserProjectsUsersPaginationAndInvalidation(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/users/42/projects_users" {
+			http.NotFound(w, r)
+			return
+		}
+		hits.Add(1)
+		switch r.URL.Query().Get("page[number]") {
+		case "1":
+			batch := make([]ProjectUser, 100)
+			for i := range batch {
+				batch[i] = ProjectUser{ID: i + 1, Status: "finished", Project: ProjectRef{ID: i + 100, Name: "p"}}
+			}
+			_ = json.NewEncoder(w).Encode(batch)
+		case "2":
+			_ = json.NewEncoder(w).Encode([]ProjectUser{
+				{ID: 101, Status: "in_progress", Project: ProjectRef{ID: 1324, Name: "Exam Rank 06", Slug: "exam-rank-06"}},
+			})
+		default:
+			http.Error(w, "unexpected page", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	fc := cache.NewFileCache(filepath.Join(t.TempDir(), "cache"))
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(fc),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	list, err := cl.GetUserProjectsUsers(context.Background(), 42)
+	if err != nil {
+		t.Fatalf("GetUserProjectsUsers failed: %v", err)
+	}
+	if len(list) != 101 || list[100].Project.Slug != "exam-rank-06" {
+		t.Fatalf("expected 101 paginated projects ending in exam-rank-06, got len=%d last=%+v", len(list), list[len(list)-1])
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 page requests, got %d", hits.Load())
+	}
+
+	// Second call hits combined cache.
+	if _, err := cl.GetUserProjectsUsers(context.Background(), 42); err != nil {
+		t.Fatalf("cached GetUserProjectsUsers failed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected cache hit with no extra requests, got %d", hits.Load())
+	}
+
+	// Invalidation clears combined cache.
+	cl.invalidateUserProjectCaches(42)
+	if _, err := cl.GetUserProjectsUsers(context.Background(), 42); err != nil {
+		t.Fatalf("post-invalidation GetUserProjectsUsers failed: %v", err)
+	}
+	if hits.Load() != 4 {
+		t.Fatalf("expected 2 fresh requests after invalidation, got %d", hits.Load())
+	}
+}
