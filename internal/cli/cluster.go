@@ -237,8 +237,6 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	grids := buildClusterGrids(locations)
-
 	if opts != nil && opts.jsonOut {
 		payload := struct {
 			CampusID    int            `json:"campus_id"`
@@ -254,6 +252,9 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return writeJSON(out, payload)
 	}
 
+	knownHosts, _ := client.GetCampusKnownHosts(ctx, campusID)
+	grids := buildClusterGridsWithHosts(locations, knownHosts)
+
 	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
 	findLogin := ""
 	clusterFilter := ""
@@ -268,7 +269,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return nil
 	}
 
-	return runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, grids, out)
+	return runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, grids, knownHosts, out)
 }
 
 type seatRenderState struct {

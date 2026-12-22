@@ -110,6 +110,12 @@ func parseHost(raw string) parsedHost {
 
 // buildClusterGrids groups active locations into naturally-sorted dynamic cluster grids.
 func buildClusterGrids(locations []api.Location) []clusterGrid {
+	return buildClusterGridsWithHosts(locations, nil)
+}
+
+// buildClusterGridsWithHosts seeds cluster dimensions from recently seen structured hostnames
+// (without adding offline unstructured hosts to fallback "other") and populates active sessions.
+func buildClusterGridsWithHosts(locations []api.Location, knownHosts []string) []clusterGrid {
 	type coord struct {
 		row  int
 		seat int
@@ -138,6 +144,32 @@ func buildClusterGrids(locations []api.Location) []clusterGrid {
 			accs[key] = acc
 		}
 		return acc
+	}
+
+	for _, raw := range knownHosts {
+		p := parseHost(raw)
+		if !p.Structured {
+			continue
+		}
+		acc := getAcc(p.Cluster)
+		if acc.rowPrefix == "" && p.RowPrefix != "" {
+			acc.rowPrefix = p.RowPrefix
+		}
+		if acc.seatPrefix == "" && p.SeatPrefix != "" {
+			acc.seatPrefix = p.SeatPrefix
+		}
+		if p.Row == 0 {
+			acc.hasRowZero = true
+			if p.Separator != "" && acc.row0Sep == "" {
+				acc.row0Sep = p.Separator
+			}
+		}
+		if p.Row > acc.maxRowNum {
+			acc.maxRowNum = p.Row
+		}
+		if p.Seat > acc.maxSeat {
+			acc.maxSeat = p.Seat
+		}
 	}
 
 	for _, loc := range locations {

@@ -77,11 +77,16 @@ func (f *fakeEventManager) UnregisterEvent(_ context.Context, eventUserID, _ int
 
 type fakeClusterReader struct {
 	locs          []api.Location
+	knownHosts    []string
 	invalidatedID int
 }
 
 func (f *fakeClusterReader) GetCampusActiveLocations(_ context.Context, _ int) ([]api.Location, error) {
 	return f.locs, nil
+}
+
+func (f *fakeClusterReader) GetCampusKnownHosts(_ context.Context, _ int) ([]string, error) {
+	return f.knownHosts, nil
 }
 
 func (f *fakeClusterReader) InvalidateCampusLocationsCache(campusID int) {
@@ -514,5 +519,28 @@ func TestDashboardClusterTab(t *testing.T) {
 	m = next.(DashboardModel)
 	if cr.invalidatedID != 50 {
 		t.Fatalf("expected campus 50 cache invalidation on refresh, got %d", cr.invalidatedID)
+	}
+}
+
+func TestBuildTUIClusterGridsWithKnownHosts(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 22, 0, 0, 0, time.UTC)
+	locs := []api.Location{
+		{ID: 1, Host: "k2r2p3", BeginAt: t0, User: api.LocationUser{ID: 1, Login: "alice"}},
+	}
+	knownHosts := []string{"k2r0p1", "k2r4p6", "ariel"}
+
+	grids := buildTUIClusterGridsWithHosts(locs, knownHosts)
+	if len(grids) != 1 || grids[0].Name != "k2" {
+		t.Fatalf("expected only [k2] without 'other', got %+v", grids)
+	}
+	k2 := grids[0]
+	if k2.MaxRow != 5 || k2.MaxSeat != 6 || k2.ActiveCount != 1 {
+		t.Fatalf("unexpected k2 dims: maxRow=%d maxSeat=%d active=%d", k2.MaxRow, k2.MaxSeat, k2.ActiveCount)
+	}
+	if k2.Seats[0][0].Row != 0 || k2.Seats[0][0].Location != nil {
+		t.Errorf("expected empty row 0 at [0][0], got %+v", k2.Seats[0][0])
+	}
+	if k2.Seats[4][0].Row != 4 || k2.Seats[4][0].Location != nil {
+		t.Errorf("expected empty row 4 at [4][0], got %+v", k2.Seats[4][0])
 	}
 }

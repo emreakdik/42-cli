@@ -65,6 +65,7 @@ type clusterTUIModel struct {
 	findLogin  string
 
 	grids       []clusterGrid
+	knownHosts  []string
 	clusterIdx  int
 	rowCursor   int
 	seatCursor  int
@@ -557,6 +558,7 @@ func (m clusterTUIModel) openSelectedDetail() (tea.Model, tea.Cmd) {
 func (m clusterTUIModel) refreshCmd() tea.Cmd {
 	fetcher := m.fetcher
 	campusID := m.campusID
+	knownHosts := m.knownHosts
 	parentCtx := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
@@ -567,7 +569,7 @@ func (m clusterTUIModel) refreshCmd() tea.Cmd {
 			return clusterRefreshMsg{err: err}
 		}
 		return clusterRefreshMsg{
-			grids: buildClusterGrids(locs),
+			grids: buildClusterGridsWithHosts(locs, knownHosts),
 			at:    time.Now(),
 		}
 	}
@@ -864,6 +866,7 @@ func runClusterTUI(
 	campusID int,
 	campusName, myLogin, findLogin, clusterFilter string,
 	grids []clusterGrid,
+	knownHosts []string,
 	out io.Writer,
 ) error {
 	width := clusterDefaultWidth
@@ -880,6 +883,7 @@ func runClusterTUI(
 
 	defer pauseGlobalSpinner()()
 	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now())
+	model.knownHosts = knownHosts
 	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
 	return err
 }

@@ -84,6 +84,10 @@ type tuiClusterGrid struct {
 }
 
 func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
+	return buildTUIClusterGridsWithHosts(locations, nil)
+}
+
+func buildTUIClusterGridsWithHosts(locations []api.Location, knownHosts []string) []tuiClusterGrid {
 	type coord struct {
 		row  int
 		seat int
@@ -109,6 +113,63 @@ func buildTUIClusterGrids(locations []api.Location) []tuiClusterGrid {
 			accs[k] = a
 		}
 		return a
+	}
+
+	for _, raw := range knownHosts {
+		host := strings.TrimSpace(raw)
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			host = host[:dot]
+		}
+		if host == "" {
+			continue
+		}
+		if m := tuiHostThreePartRe.FindStringSubmatch(host); len(m) == 6 {
+			row, errR := strconv.Atoi(m[3])
+			seat, errS := strconv.Atoi(m[5])
+			if errR == nil && errS == nil && row >= 0 && seat > 0 {
+				a := getAcc(m[1])
+				if a.rowPrefix == "" {
+					a.rowPrefix = m[2]
+				}
+				if a.seatPrefix == "" {
+					a.seatPrefix = m[4]
+				}
+				if row == 0 {
+					a.hasRowZero = true
+				}
+				if row > a.maxRowNum {
+					a.maxRowNum = row
+				}
+				if seat > a.maxSeat {
+					a.maxSeat = seat
+				}
+			}
+			continue
+		}
+		if m := tuiHostTwoPartRe.FindStringSubmatch(host); len(m) == 5 {
+			seat, errS := strconv.Atoi(m[4])
+			if errS == nil && seat > 0 {
+				a := getAcc(m[1])
+				sep := m[2]
+				row := 1
+				if sep != "" {
+					row = 0
+					a.hasRowZero = true
+					if a.row0Sep == "" {
+						a.row0Sep = sep
+					}
+				}
+				if a.seatPrefix == "" {
+					a.seatPrefix = m[3]
+				}
+				if row > a.maxRowNum {
+					a.maxRowNum = row
+				}
+				if seat > a.maxSeat {
+					a.maxSeat = seat
+				}
+			}
+		}
 	}
 
 	for _, loc := range locations {

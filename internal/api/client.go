@@ -44,6 +44,7 @@ const (
 	ttlCursusProjects  = 15 * time.Minute
 	ttlGraphData       = 60 * time.Minute
 	ttlActiveLocations = 30 * time.Second
+	ttlCampusLayout    = 24 * time.Hour
 	ttlProjectPeers    = 1 * time.Minute
 )
 
@@ -435,6 +436,65 @@ func (c *Client) InvalidateCampusLocationsCache(campusID int) {
 
 func (c *Client) campusActiveLocationsCacheKey(campusID int) string {
 	return fmt.Sprintf("CAMPUS_ACTIVE_LOCS:%s/v2/campus/%d/locations", c.baseURL, campusID)
+}
+
+func (c *Client) campusKnownHostsCacheKey(campusID int) string {
+	return fmt.Sprintf("CAMPUS_KNOWN_HOSTS:%s/v2/campus/%d/locations", c.baseURL, campusID)
+}
+
+// GetCampusKnownHosts fetches recently seen workstation hostnames for a campus
+// (via recent /v2/campus/:id/locations sorted by -begin_at) and caches them for 24h
+// so empty edge rows and temporarily empty clusters stay visible in cluster grids.
+func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error) {
+	if campusID <= 0 {
+		return nil, errors.New("campus id must be positive")
+	}
+
+	cacheKey := c.campusKnownHostsCacheKey(campusID)
+	var hosts []string
+	if c.cache != nil && !c.noCache {
+		if hit, err := c.cache.Get(cacheKey, &hosts); err == nil && hit {
+			return hosts, nil
+		}
+	}
+
+	seen := make(map[string]struct{})
+	const pageSize = 100
+	const maxPages = 3
+	for page := 1; page <= maxPages; page++ {
+		path := fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&page[size]=%d&page[number]=%d", campusID, pageSize, page)
+		var batch []Location
+		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
+			if len(seen) == 0 {
+				return nil, fmt.Errorf("get recent locations for campus %d (page %d): %w", campusID, page, err)
+			}
+			break
+		}
+		for _, loc := range batch {
+			host := strings.TrimSpace(loc.Host)
+			if dot := strings.IndexByte(host, '.'); dot > 0 {
+				host = host[:dot]
+			}
+			if host == "" {
+				continue
+			}
+			lower := strings.ToLower(host)
+			if _, ok := seen[lower]; ok {
+				continue
+			}
+			seen[lower] = struct{}{}
+			hosts = append(hosts, host)
+		}
+		if len(batch) < pageSize {
+			break
+		}
+	}
+
+	sort.Strings(hosts)
+	if c.cache != nil {
+		_ = c.cache.Set(cacheKey, hosts, ttlCampusLayout)
+	}
+	return hosts, nil
 }
 
 // GetCampusEvents fetches events for a campus via GET /v2/campus/:id/events.

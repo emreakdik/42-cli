@@ -950,3 +950,83 @@ func TestClientGetUserProjectsUsersPaginationAndInvalidation(t *testing.T) {
 		t.Fatalf("expected 2 fresh requests after invalidation, got %d", hits.Load())
 	}
 }
+
+func TestClientGetCampusKnownHosts(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v2/campus/50/locations" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("sort") != "-begin_at" {
+			http.Error(w, "expected sort=-begin_at", http.StatusBadRequest)
+			return
+		}
+		hits.Add(1)
+		switch r.URL.Query().Get("page[number]") {
+		case "1":
+			batch := make([]Location, 100)
+			for i := range batch {
+				batch[i] = Location{ID: i + 1, Host: "k2r0p1.42mulhouse.fr"}
+			}
+			batch[1].Host = "K2R0P1"
+			batch[2].Host = "k2r4p6"
+			_ = json.NewEncoder(w).Encode(batch)
+		case "2":
+			_ = json.NewEncoder(w).Encode([]Location{
+				{ID: 101, Host: "k2r0p2"},
+				{ID: 102, Host: ""},
+			})
+		default:
+			http.Error(w, "unexpected page", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	fc := cache.NewFileCache(filepath.Join(t.TempDir(), "cache"))
+	cl := NewClient(
+		WithBaseURL(srv.URL),
+		WithHTTPClient(srv.Client()),
+		WithRateLimit(100, 10),
+		WithCache(fc),
+		WithTokenProvider(&fakeTokenProvider{token: "tok"}),
+	)
+
+	if _, err := cl.GetCampusKnownHosts(context.Background(), 0); err == nil {
+		t.Fatal("expected error for non-positive campus id")
+	}
+
+	hosts, err := cl.GetCampusKnownHosts(context.Background(), 50)
+	if err != nil {
+		t.Fatalf("GetCampusKnownHosts failed: %v", err)
+	}
+	want := []string{"k2r0p1", "k2r0p2", "k2r4p6"}
+	if len(hosts) != len(want) {
+		t.Fatalf("got hosts %v, want %v", hosts, want)
+	}
+	for i := range want {
+		if hosts[i] != want[i] {
+			t.Errorf("hosts[%d] = %q, want %q", i, hosts[i], want[i])
+		}
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 HTTP requests, got %d", hits.Load())
+	}
+
+	// Second call hits 24h cache.
+	if _, err := cl.GetCampusKnownHosts(context.Background(), 50); err != nil {
+		t.Fatalf("cached GetCampusKnownHosts failed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected cache hit with 2 total requests, got %d", hits.Load())
+	}
+
+	// Invalidating active locations must NOT evict known hosts layout cache.
+	cl.InvalidateCampusLocationsCache(50)
+	if _, err := cl.GetCampusKnownHosts(context.Background(), 50); err != nil {
+		t.Fatalf("post-locations-invalidation GetCampusKnownHosts failed: %v", err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected known hosts cache to survive active locations invalidation, got %d requests", hits.Load())
+	}
+}

@@ -167,6 +167,52 @@ func TestBuildClusterGridsMulhouseK0AndRowZero(t *testing.T) {
 	}
 }
 
+func TestBuildClusterGridsWithKnownHostsMulhouseK2(t *testing.T) {
+	t0 := time.Date(2026, 12, 16, 22, 0, 0, 0, time.UTC)
+	active := []api.Location{
+		{ID: 1, Host: "k2r1p2", BeginAt: t0, User: api.LocationUser{ID: 1, Login: "alice"}},
+		{ID: 2, Host: "k2r3p4", BeginAt: t0, User: api.LocationUser{ID: 2, Login: "bob"}},
+	}
+	knownHosts := []string{
+		"k2r0p1", "k2r0p6", "k2r4p1", "k2r4p6",
+		"k0_p4", "k0r1p3",
+		"k3r1p2",
+		"ariel", // offline unstructured host must NOT create "other"
+	}
+
+	grids := buildClusterGridsWithHosts(active, knownHosts)
+	if len(grids) != 3 || grids[0].Name != "k0" || grids[1].Name != "k2" || grids[2].Name != "k3" {
+		t.Fatalf("expected [k0, k2, k3] without 'other', got %+v", grids)
+	}
+
+	k0 := grids[0]
+	if k0.MinRow != 0 || k0.MaxRow != 2 || k0.ActiveCount != 0 {
+		t.Fatalf("unexpected k0 dims: minRow=%d maxRow=%d active=%d", k0.MinRow, k0.MaxRow, k0.ActiveCount)
+	}
+	if k0.Seats[0][0].Host != "k0_p1" || k0.Seats[1][0].Host != "k0r1p1" {
+		t.Errorf("unexpected k0 synthesized hosts: row0=%q row1=%q", k0.Seats[0][0].Host, k0.Seats[1][0].Host)
+	}
+
+	k2 := grids[1]
+	if k2.MinRow != 0 || k2.MaxRow != 5 || k2.MaxSeat != 6 || k2.ActiveCount != 2 {
+		t.Fatalf("unexpected k2 dims: minRow=%d maxRow=%d maxSeat=%d active=%d", k2.MinRow, k2.MaxRow, k2.MaxSeat, k2.ActiveCount)
+	}
+	if k2.Seats[0][0].Host != "k2r0p1" || k2.Seats[0][0].Location != nil {
+		t.Errorf("expected empty seat k2r0p1 at [0][0], got %+v", k2.Seats[0][0])
+	}
+	if k2.Seats[4][5].Host != "k2r4p6" || k2.Seats[4][5].Location != nil {
+		t.Errorf("expected empty seat k2r4p6 at [4][5], got %+v", k2.Seats[4][5])
+	}
+	if k2.Seats[1][1].Location == nil || k2.Seats[1][1].Location.User.Login != "alice" {
+		t.Errorf("expected alice at k2r1p2 ([1][1]), got %+v", k2.Seats[1][1])
+	}
+
+	k3 := grids[2]
+	if k3.ActiveCount != 0 {
+		t.Errorf("expected k3 ActiveCount=0, got %d", k3.ActiveCount)
+	}
+}
+
 func TestRenderStaticClusters(t *testing.T) {
 	t0 := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	now := t0.Add(2*time.Hour + 15*time.Minute)
@@ -252,6 +298,10 @@ type fakeClusterFetcher struct {
 
 func (f *fakeClusterFetcher) GetCampusActiveLocations(_ context.Context, _ int) ([]api.Location, error) {
 	return f.locs, nil
+}
+
+func (f *fakeClusterFetcher) GetCampusKnownHosts(_ context.Context, _ int) ([]string, error) {
+	return nil, nil
 }
 
 func (f *fakeClusterFetcher) InvalidateCampusLocationsCache(campusID int) {

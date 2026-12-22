@@ -59,6 +59,7 @@ type EventUnregistrar interface {
 // ClusterReader fetches active campus workstation sessions for the Cluster tab.
 type ClusterReader interface {
 	GetCampusActiveLocations(ctx context.Context, campusID int) ([]api.Location, error)
+	GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error)
 	InvalidateCampusLocationsCache(campusID int)
 }
 
@@ -112,8 +113,9 @@ type eventActionMsg struct {
 }
 
 type clusterLoadedMsg struct {
-	locations []api.Location
-	err       error
+	locations  []api.Location
+	knownHosts []string
+	err        error
 }
 
 // DashboardModel is the Bubble Tea state machine for the 42 Intra TUI dashboard.
@@ -286,7 +288,8 @@ func (m DashboardModel) loadClusterCmd(invalidate bool) tea.Cmd {
 		if err != nil {
 			return clusterLoadedMsg{err: err}
 		}
-		return clusterLoadedMsg{locations: locs}
+		knownHosts, _ := m.ds.Cluster.GetCampusKnownHosts(reqCtx, campusID)
+		return clusterLoadedMsg{locations: locs, knownHosts: knownHosts}
 	}
 }
 
@@ -438,7 +441,7 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		wasLoaded := m.clusterLoaded
 		m.clusterLoaded = true
-		m.clusterGrids = buildTUIClusterGrids(msg.locations)
+		m.clusterGrids = buildTUIClusterGridsWithHosts(msg.locations, msg.knownHosts)
 		if !wasLoaded {
 			m.focusClusterDefault()
 		} else {
