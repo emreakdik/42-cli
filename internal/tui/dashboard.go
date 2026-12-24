@@ -86,11 +86,24 @@ func NewDataSource(client *api.Client) DataSource {
 }
 
 type profileLoadedMsg struct {
-	user          *api.User
-	coalitions    []api.Coalition
-	locStats      map[string]string
-	upcomingEvals []api.ScaleTeam
-	err           error
+	user *api.User
+	err  error
+}
+
+// The remaining profile parts arrive on their own, so a slow one never hides the rest.
+type coalitionsLoadedMsg struct {
+	coalitions []api.Coalition
+	err        error
+}
+
+type locStatsLoadedMsg struct {
+	stats map[string]string
+	err   error
+}
+
+type upcomingEvalsLoadedMsg struct {
+	evals []api.ScaleTeam
+	err   error
 }
 
 type evalsSlotsLoadedMsg struct {
@@ -146,6 +159,11 @@ type DashboardModel struct {
 	coalitions     []api.Coalition
 	locStats       map[string]string
 	upcomingEvals  []api.ScaleTeam
+	loadingStats   bool
+	loadingEvals   bool
+	partsPending   bool           // profile parts wait for the open tab to load first
+	coalsPending   bool           // coalitions wait for the other profile parts
+	prefetched     [tabCount]bool // tabs already loaded once in the background
 
 	loadingEvalsSlots bool
 	evalsSlotsLoaded  bool
@@ -219,18 +237,106 @@ func (m DashboardModel) loadProfileCmd() tea.Cmd {
 		if err != nil {
 			return profileLoadedMsg{err: err}
 		}
-		coals, _ := m.ds.Profile.GetUserCoalitions(reqCtx, me.ID)
-		stats, _ := m.ds.Profile.GetUserLocationStats(reqCtx, me.ID)
-		var evals []api.ScaleTeam
-		if m.ds.EvalSlots != nil {
-			evals, _ = m.ds.EvalSlots.GetMyUpcomingEvaluations(reqCtx)
+		return profileLoadedMsg{user: me}
+	}
+}
+
+// loadProfileParts requests what the profile tab shows besides /v2/me. Coalitions follow
+// afterwards because they are the slowest and the least important.
+func (m *DashboardModel) loadProfileParts() tea.Cmd {
+	userID := m.me.ID
+	ctx, profile, evalSlots := m.ctx, m.ds.Profile, m.ds.EvalSlots
+
+	m.loadingStats = true
+	cmds := []tea.Cmd{func() tea.Msg {
+		reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
+		stats, err := profile.GetUserLocationStats(reqCtx, userID)
+		return locStatsLoadedMsg{stats: stats, err: err}
+	}}
+	if evalSlots != nil {
+		m.loadingEvals = true
+		cmds = append(cmds, func() tea.Msg {
+			reqCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			defer cancel()
+			evals, err := evalSlots.GetMyUpcomingEvaluations(reqCtx)
+			return upcomingEvalsLoadedMsg{evals: evals, err: err}
+		})
+	}
+	m.partsPending = false
+	m.coalsPending = true
+	return tea.Batch(cmds...)
+}
+
+func (m DashboardModel) loadCoalitionsCmd() tea.Cmd {
+	userID := m.me.ID
+	return func() tea.Msg {
+		reqCtx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
+		defer cancel()
+		coals, err := m.ds.Profile.GetUserCoalitions(reqCtx, userID)
+		return coalitionsLoadedMsg{coalitions: coals, err: err}
+	}
+}
+
+// startTabLoad marks a tab as loading and returns its request, or nil if it is already loaded,
+// loading, or cannot be loaded yet.
+func (m *DashboardModel) startTabLoad(tab int) tea.Cmd {
+	switch tab {
+	case tabEvalsSlots:
+		if !m.evalsSlotsLoaded && !m.loadingEvalsSlots && m.ds.EvalSlots != nil {
+			m.loadingEvalsSlots = true
+			return m.loadEvalsSlotsCmd()
 		}
-		return profileLoadedMsg{
-			user:          me,
-			coalitions:    coals,
-			locStats:      stats,
-			upcomingEvals: evals,
+	case tabEvents:
+		if !m.eventsLoaded && !m.loadingEvents && m.me != nil && m.ds.Events != nil {
+			m.loadingEvents = true
+			return m.loadEventsCmd()
 		}
+	case tabCluster:
+		if !m.clusterLoaded && !m.loadingCluster && m.me != nil && m.ds.Cluster != nil {
+			m.loadingCluster = true
+			return m.loadClusterCmd(false)
+		}
+	}
+	return nil
+}
+
+// loadNext starts the next background load: remaining profile parts first, then one not yet
+// visited tab at a time. It waits until nothing the user is looking at is loading, because all
+// requests share 42's limit of two per second.
+func (m *DashboardModel) loadNext() tea.Cmd {
+	if m.me == nil || m.loadingProfile || m.loadingStats || m.loadingEvals ||
+		m.loadingEvalsSlots || m.loadingEvents || m.loadingCluster || m.eventBusy {
+		return nil
+	}
+	if m.partsPending {
+		return m.loadProfileParts()
+	}
+	if m.coalsPending {
+		m.coalsPending = false
+		return tea.Batch(m.loadCoalitionsCmd(), m.loadNext())
+	}
+	for _, tab := range []int{tabCluster, tabEvalsSlots, tabEvents} {
+		if m.prefetched[tab] {
+			continue
+		}
+		m.prefetched[tab] = true // a failed prefetch is retried only when the tab is opened
+		if cmd := m.startTabLoad(tab); cmd != nil {
+			return cmd
+		}
+	}
+	return nil
+}
+
+// finishTabLoad reports a tab's load result. Background results never touch the status line of
+// the tab the user is looking at.
+func (m *DashboardModel) finishTabLoad(tab int, err error) {
+	if m.activeTab != tab {
+		return
+	}
+	m.statusMsg, m.statusErr = "", false
+	if err != nil {
+		m.statusMsg, m.statusErr = err.Error(), true
 	}
 }
 
@@ -439,38 +545,51 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.profileLoaded = true
 		m.me = msg.user
-		m.coalitions = msg.coalitions
-		m.locStats = msg.locStats
-		m.upcomingEvals = msg.upcomingEvals
 		m.statusMsg = ""
 		m.statusErr = false
-		if m.activeTab == tabCluster && !m.clusterLoaded && !m.loadingCluster && m.ds.Cluster != nil {
-			m.loadingCluster = true
-			return m, m.loadClusterCmd(false)
+		m.partsPending = true
+		if cmd := m.startTabLoad(m.activeTab); cmd != nil {
+			return m, cmd // opened before the profile arrived
+		}
+		return m, m.loadNext()
+
+	case locStatsLoadedMsg:
+		m.loadingStats = false
+		if msg.err == nil {
+			m.locStats = msg.stats
+		}
+		return m, m.loadNext()
+
+	case upcomingEvalsLoadedMsg:
+		m.loadingEvals = false
+		if msg.err == nil {
+			m.upcomingEvals = msg.evals
+		}
+		return m, m.loadNext()
+
+	case coalitionsLoadedMsg:
+		if msg.err == nil {
+			m.coalitions = msg.coalitions
 		}
 		return m, nil
 
 	case evalsSlotsLoadedMsg:
 		m.loadingEvalsSlots = false
+		m.finishTabLoad(tabEvalsSlots, msg.err)
 		if msg.err != nil {
-			m.statusMsg = msg.err.Error()
-			m.statusErr = true
-			return m, nil
+			return m, m.loadNext()
 		}
 		m.evalsSlotsLoaded = true
 		m.upcomingEvals = msg.upcoming
 		m.pastEvals = msg.past
 		m.slots = msg.slots
-		m.statusMsg = ""
-		m.statusErr = false
-		return m, nil
+		return m, m.loadNext()
 
 	case eventsLoadedMsg:
 		m.loadingEvents = false
+		m.finishTabLoad(tabEvents, msg.err)
 		if msg.err != nil {
-			m.statusMsg = msg.err.Error()
-			m.statusErr = true
-			return m, nil
+			return m, m.loadNext()
 		}
 		m.eventsLoaded = true
 		m.events = msg.events
@@ -485,9 +604,7 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.clampEventCursor()
-		m.statusMsg = ""
-		m.statusErr = false
-		return m, nil
+		return m, m.loadNext()
 
 	case eventActionMsg:
 		m.eventBusy = false
@@ -512,10 +629,9 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case clusterLoadedMsg:
 		m.loadingCluster = false
+		m.finishTabLoad(tabCluster, msg.err)
 		if msg.err != nil {
-			m.statusMsg = msg.err.Error()
-			m.statusErr = true
-			return m, nil
+			return m, m.loadNext()
 		}
 		m.clusterLocs = msg.locations
 		if len(msg.knownHosts) > 0 {
@@ -526,12 +642,11 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.clusterLoaded = true
 			m.focusClusterDefault()
 		}
-		m.statusMsg = ""
-		m.statusErr = false
+		next := m.loadNext()
 		if !msg.hostsFresh {
-			return m, m.loadClusterHostsCmd()
+			return m, tea.Batch(next, m.loadClusterHostsCmd())
 		}
-		return m, nil
+		return m, next
 
 	case clusterHostsMsg:
 		if len(msg.hosts) > 0 {
@@ -763,24 +878,8 @@ func (m DashboardModel) switchTab(idx int) (DashboardModel, tea.Cmd) {
 	m.statusMsg = ""
 	m.statusErr = false
 
-	switch idx {
-	case tabEvalsSlots:
-		if !m.evalsSlotsLoaded && !m.loadingEvalsSlots && m.ds.EvalSlots != nil {
-			m.loadingEvalsSlots = true
-			return m, m.loadEvalsSlotsCmd()
-		}
-	case tabEvents:
-		if !m.eventsLoaded && !m.loadingEvents && m.me != nil && m.ds.Events != nil {
-			m.loadingEvents = true
-			return m, m.loadEventsCmd()
-		}
-	case tabCluster:
-		if !m.clusterLoaded && !m.loadingCluster && m.me != nil && m.ds.Cluster != nil {
-			m.loadingCluster = true
-			return m, m.loadClusterCmd(false)
-		}
-	}
-	return m, nil
+	cmd := m.startTabLoad(idx)
+	return m, cmd
 }
 
 func (m DashboardModel) refreshActiveTab() (DashboardModel, tea.Cmd) {

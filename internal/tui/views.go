@@ -51,7 +51,7 @@ func (m DashboardModel) renderTabBar(width int) string {
 	}
 
 	right := ""
-	if m.loadingProfile || m.loadingEvalsSlots || m.loadingEvents || m.eventBusy || m.loadingCluster {
+	if m.activeTabLoading() {
 		right = mutedStyle.Render(i18n.T("tui.loading"))
 	} else if m.me != nil && width >= 88 {
 		right = mutedStyle.Render("@" + m.me.Login)
@@ -67,6 +67,25 @@ func (m DashboardModel) renderTabBar(width int) string {
 		return truncateStyledLine(left, width)
 	}
 	return truncateStyledLine(left+strings.Repeat(" ", gap)+right, width)
+}
+
+// activeTabLoading reports whether the visible tab still waits for data; background loads of
+// other tabs are not shown.
+func (m DashboardModel) activeTabLoading() bool {
+	if m.loadingProfile || m.eventBusy {
+		return true
+	}
+	switch m.activeTab {
+	case tabProfile:
+		return m.loadingStats || m.loadingEvals || m.partsPending
+	case tabEvalsSlots:
+		return m.loadingEvalsSlots
+	case tabEvents:
+		return m.loadingEvents
+	case tabCluster:
+		return m.loadingCluster
+	}
+	return false
 }
 
 type tuiKeyHint struct {
@@ -263,13 +282,18 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 		locStr = okStyle.Render("● " + strings.TrimSpace(*u.Location))
 	}
 	metrics := ComputeLogtimeMetrics(m.locStats, now)
+	statsPending := (m.loadingStats || m.partsPending) && m.locStats == nil
+	last30 := formatDurationHM(metrics.Last30Days)
+	if statsPending {
+		last30 = "…"
+	}
 	statsRow := fmt.Sprintf("  %s   %s: %s   %s: %s   30d: %s",
 		locStr,
 		i18n.T("tui.label.wallet"),
 		boldStyle.Render(fmt.Sprintf("%d ₳", u.Wallet)),
 		i18n.T("tui.label.eval_pts"),
 		boldStyle.Render(strconv.Itoa(u.CorrectionPoint)),
-		boldStyle.Render(formatDurationHM(metrics.Last30Days)),
+		boldStyle.Render(last30),
 	)
 	lines = append(lines, statsRow)
 
@@ -295,13 +319,19 @@ func (m DashboardModel) renderProfileTab(width, bodyHeight int) []string {
 	// Logtime heatmap
 	lines = append(lines, "")
 	lines = append(lines, sectionHeader(i18n.T("tui.sec.heatmap"), boldStyle, mutedStyle, width))
-	lines = append(lines, RenderLogtimeHeatmap(m.locStats, now, width)...)
+	if statsPending {
+		lines = append(lines, "  "+mutedStyle.Render(i18n.T("tui.loading")))
+	} else {
+		lines = append(lines, RenderLogtimeHeatmap(m.locStats, now, width)...)
+	}
 
 	// Upcoming evaluations preview if vertical room remains
 	if bodyHeight-len(lines) >= 4 {
 		lines = append(lines, "")
 		lines = append(lines, sectionHeader(i18n.T("tui.sec.upcoming_evals", len(m.upcomingEvals)), boldStyle, mutedStyle, width))
-		if len(m.upcomingEvals) == 0 {
+		if (m.loadingEvals || m.partsPending) && len(m.upcomingEvals) == 0 {
+			lines = append(lines, "  "+mutedStyle.Render(i18n.T("tui.loading")))
+		} else if len(m.upcomingEvals) == 0 {
 			lines = append(lines, mutedStyle.Render("  No upcoming evaluations."))
 		} else {
 			limit := minInt(len(m.upcomingEvals), maxInt(1, bodyHeight-len(lines)))
