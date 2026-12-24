@@ -60,6 +60,7 @@ type EventUnregistrar interface {
 type ClusterReader interface {
 	GetCampusActiveLocations(ctx context.Context, campusID int) ([]api.Location, error)
 	GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error)
+	CachedCampusKnownHosts(campusID int) (hosts []string, fresh bool)
 	InvalidateCampusLocationsCache(campusID int)
 }
 
@@ -114,8 +115,14 @@ type eventActionMsg struct {
 
 type clusterLoadedMsg struct {
 	locations  []api.Location
-	knownHosts []string
+	knownHosts []string // cached hosts, possibly outdated or empty
+	hostsFresh bool
 	err        error
+}
+
+// clusterHostsMsg delivers the recent host list that fills in empty desks.
+type clusterHostsMsg struct {
+	hosts []string
 }
 
 // DashboardModel is the Bubble Tea state machine for the 42 Intra TUI dashboard.
@@ -155,6 +162,8 @@ type DashboardModel struct {
 	loadingCluster    bool
 	clusterLoaded     bool
 	clusterGrids      []tuiClusterGrid
+	clusterLocs       []api.Location
+	clusterHosts      []string
 	clusterIdx        int
 	clusterRowCursor  int
 	clusterSeatCursor int
@@ -288,9 +297,58 @@ func (m DashboardModel) loadClusterCmd(invalidate bool) tea.Cmd {
 		if err != nil {
 			return clusterLoadedMsg{err: err}
 		}
-		knownHosts, _ := m.ds.Cluster.GetCampusKnownHosts(reqCtx, campusID)
-		return clusterLoadedMsg{locations: locs, knownHosts: knownHosts}
+		hosts, fresh := m.ds.Cluster.CachedCampusKnownHosts(campusID)
+		return clusterLoadedMsg{locations: locs, knownHosts: hosts, hostsFresh: fresh}
 	}
+}
+
+// loadClusterHostsCmd fetches the recent host list after the map is already on screen.
+func (m DashboardModel) loadClusterHostsCmd() tea.Cmd {
+	me := m.me
+	return func() tea.Msg {
+		if m.ds.Cluster == nil || me == nil || len(me.Campus) == 0 {
+			return clusterHostsMsg{}
+		}
+		reqCtx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
+		defer cancel()
+		hosts, _ := m.ds.Cluster.GetCampusKnownHosts(reqCtx, me.Campus[0].ID)
+		return clusterHostsMsg{hosts: hosts}
+	}
+}
+
+// rebuildClusterGrids redraws the cluster grids, keeping the cursor on the same desk even when
+// rows are added before it.
+func (m *DashboardModel) rebuildClusterGrids() {
+	name, row := "", 0
+	if m.clusterIdx >= 0 && m.clusterIdx < len(m.clusterGrids) {
+		g := m.clusterGrids[m.clusterIdx]
+		name = g.Name
+		if m.clusterRowCursor < len(g.Seats) && len(g.Seats[m.clusterRowCursor]) > 0 {
+			row = g.Seats[m.clusterRowCursor][0].Row
+		}
+	}
+
+	m.clusterGrids = buildTUIClusterGridsWithHosts(m.clusterLocs, m.clusterHosts)
+	if len(m.clusterGrids) == 0 {
+		m.clusterIdx, m.clusterRowCursor, m.clusterSeatCursor = 0, 0, 0
+		m.clusterRowOffset, m.clusterSeatOffset = 0, 0
+		return
+	}
+	for i, g := range m.clusterGrids {
+		if name == "" || !strings.EqualFold(g.Name, name) {
+			continue
+		}
+		m.clusterIdx = i
+		if row > 0 && len(g.Seats) > 0 && len(g.Seats[0]) > 0 {
+			m.clusterRowCursor = row - g.Seats[0][0].Row
+		}
+		break
+	}
+	m.clusterIdx = clampInt(m.clusterIdx, 0, len(m.clusterGrids)-1)
+	g := m.clusterGrids[m.clusterIdx]
+	m.clusterRowCursor = clampInt(m.clusterRowCursor, 0, maxInt(g.MaxRow-1, 0))
+	m.clusterSeatCursor = clampInt(m.clusterSeatCursor, 0, maxInt(g.MaxSeat-1, 0))
+	m.ensureClusterVisible()
 }
 
 func (m DashboardModel) toggleEventCmd(ev api.Event, existingEU *api.EventUser) tea.Cmd {
@@ -435,34 +493,27 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusErr = true
 			return m, nil
 		}
-		prevName := ""
-		if m.clusterIdx >= 0 && m.clusterIdx < len(m.clusterGrids) {
-			prevName = m.clusterGrids[m.clusterIdx].Name
+		m.clusterLocs = msg.locations
+		if len(msg.knownHosts) > 0 {
+			m.clusterHosts = msg.knownHosts
 		}
-		wasLoaded := m.clusterLoaded
-		m.clusterLoaded = true
-		m.clusterGrids = buildTUIClusterGridsWithHosts(msg.locations, msg.knownHosts)
-		if !wasLoaded {
+		m.rebuildClusterGrids()
+		if !m.clusterLoaded {
+			m.clusterLoaded = true
 			m.focusClusterDefault()
-		} else {
-			if prevName != "" {
-				for i, g := range m.clusterGrids {
-					if strings.EqualFold(g.Name, prevName) {
-						m.clusterIdx = i
-						break
-					}
-				}
-			}
-			if len(m.clusterGrids) > 0 {
-				m.clusterIdx = clampInt(m.clusterIdx, 0, len(m.clusterGrids)-1)
-				g := m.clusterGrids[m.clusterIdx]
-				m.clusterRowCursor = clampInt(m.clusterRowCursor, 0, maxInt(g.MaxRow-1, 0))
-				m.clusterSeatCursor = clampInt(m.clusterSeatCursor, 0, maxInt(g.MaxSeat-1, 0))
-				m.ensureClusterVisible()
-			}
 		}
 		m.statusMsg = ""
 		m.statusErr = false
+		if !msg.hostsFresh {
+			return m, m.loadClusterHostsCmd()
+		}
+		return m, nil
+
+	case clusterHostsMsg:
+		if len(msg.hosts) > 0 {
+			m.clusterHosts = msg.hosts
+			m.rebuildClusterGrids()
+		}
 		return m, nil
 
 	case tea.KeyMsg:

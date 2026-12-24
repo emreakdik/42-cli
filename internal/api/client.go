@@ -48,6 +48,7 @@ const (
 	maxStaleCatalog    = 30 * 24 * time.Hour
 	ttlActiveLocations = 30 * time.Second
 	ttlCampusLayout    = 24 * time.Hour
+	ttlPartialLayout   = 10 * time.Minute
 	ttlProjectPeers    = 1 * time.Minute
 )
 
@@ -445,9 +446,14 @@ func (c *Client) campusKnownHostsCacheKey(campusID int) string {
 	return fmt.Sprintf("CAMPUS_KNOWN_HOSTS:%s/v2/campus/%d/locations", c.baseURL, campusID)
 }
 
+// knownHostWindows are the look-back periods (in days) tried to find enough recent sessions.
+// Without a date range 42 sorts the campus's entire session history, which often times out.
+var knownHostWindows = []int{7, 30, 180}
+
 // GetCampusKnownHosts fetches recently seen workstation hostnames for a campus
 // (via recent /v2/campus/:id/locations sorted by -begin_at) and caches them for 24h
 // so empty edge rows and temporarily empty clusters stay visible in cluster grids.
+// If 42 fails midway it returns the hosts gathered so far, or an expired cached list.
 func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error) {
 	if campusID <= 0 {
 		return nil, errors.New("campus id must be positive")
@@ -461,43 +467,76 @@ func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]strin
 		}
 	}
 
-	seen := make(map[string]struct{})
 	const pageSize = 100
-	const maxPages = 3
-	for page := 1; page <= maxPages; page++ {
-		path := fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&page[size]=%d&page[number]=%d", campusID, pageSize, page)
-		var batch []Location
-		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
-			if len(seen) == 0 {
-				return nil, fmt.Errorf("get recent locations for campus %d (page %d): %w", campusID, page, err)
-			}
-			break
-		}
-		for _, loc := range batch {
-			host := strings.TrimSpace(loc.Host)
-			if dot := strings.IndexByte(host, '.'); dot > 0 {
-				host = host[:dot]
-			}
-			if host == "" {
-				continue
-			}
-			lower := strings.ToLower(host)
-			if _, ok := seen[lower]; ok {
-				continue
-			}
-			seen[lower] = struct{}{}
-			hosts = append(hosts, host)
-		}
-		if len(batch) < pageSize {
+	var sessions []Location
+	var err error
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	for _, days := range knownHostWindows {
+		from := today.AddDate(0, 0, -days).Format(time.RFC3339)
+		to := today.AddDate(0, 0, 2).Format(time.RFC3339)
+		sessions, err = fetchPages[Location](ctx, c, pageOptions{size: pageSize, max: 3, workers: 2}, func(page int) string {
+			return fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&range[begin_at]=%s,%s&page[size]=%d&page[number]=%d",
+				campusID, from, to, pageSize, page)
+		})
+		if err != nil || len(sessions) >= pageSize {
 			break
 		}
 	}
 
-	sort.Strings(hosts)
+	hosts = uniqueHosts(sessions)
+	if err != nil {
+		if cached, _ := c.CachedCampusKnownHosts(campusID); len(cached) > len(hosts) {
+			return cached, nil
+		}
+		if len(hosts) > 0 {
+			if c.cache != nil {
+				_ = c.cache.Set(cacheKey, hosts, ttlPartialLayout) // good enough until a retry
+			}
+			return hosts, nil
+		}
+		return nil, fmt.Errorf("get recent locations for campus %d: %w", campusID, err)
+	}
 	if c.cache != nil {
 		_ = c.cache.Set(cacheKey, hosts, ttlCampusLayout)
 	}
 	return hosts, nil
+}
+
+// CachedCampusKnownHosts returns the locally cached hostnames without any request, even when
+// expired. fresh reports whether they are recent enough to skip GetCampusKnownHosts.
+func (c *Client) CachedCampusKnownHosts(campusID int) (hosts []string, fresh bool) {
+	if c.cache == nil {
+		return nil, false
+	}
+	cacheKey := c.campusKnownHostsCacheKey(campusID)
+	if hit, err := c.cache.Get(cacheKey, &hosts); err == nil && hit {
+		return hosts, !c.noCache
+	}
+	_, _ = c.cache.GetStale(cacheKey, &hosts, maxStaleCatalog)
+	return hosts, false
+}
+
+// uniqueHosts returns the sorted short hostnames in sessions, ignoring case and domain suffixes.
+func uniqueHosts(sessions []Location) []string {
+	seen := make(map[string]struct{})
+	var hosts []string
+	for _, loc := range sessions {
+		host := strings.TrimSpace(loc.Host)
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			host = host[:dot]
+		}
+		if host == "" {
+			continue
+		}
+		lower := strings.ToLower(host)
+		if _, ok := seen[lower]; ok {
+			continue
+		}
+		seen[lower] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	return hosts
 }
 
 // GetCampusEvents fetches events for a campus via GET /v2/campus/:id/events.

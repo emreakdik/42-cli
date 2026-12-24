@@ -89,6 +89,8 @@ func (f *fakeClusterReader) GetCampusKnownHosts(_ context.Context, _ int) ([]str
 	return f.knownHosts, nil
 }
 
+func (f *fakeClusterReader) CachedCampusKnownHosts(int) ([]string, bool) { return nil, false }
+
 func (f *fakeClusterReader) InvalidateCampusLocationsCache(campusID int) {
 	f.invalidatedID = campusID
 }
@@ -542,5 +544,28 @@ func TestBuildTUIClusterGridsWithKnownHosts(t *testing.T) {
 	}
 	if k2.Seats[4][0].Row != 4 || k2.Seats[4][0].Location != nil {
 		t.Errorf("expected empty row 4 at [4][0], got %+v", k2.Seats[4][0])
+	}
+}
+
+func TestDashboardClusterDrawsBeforeHostsArrive(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	ds.Cluster.(*fakeClusterReader).knownHosts = []string{"k1m0s1", "k1m6s8", "k4m1s1"}
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+	next, _ := m.Update(m.loadProfileCmd()())
+	m = next.(DashboardModel)
+
+	next, hostsCmd := m.Update(m.loadClusterCmd(false)())
+	m = next.(DashboardModel)
+	if !m.clusterLoaded || len(m.clusterGrids) != 2 || hostsCmd == nil {
+		t.Fatalf("map should be drawn first, then hosts requested: loaded=%v grids=%d", m.clusterLoaded, len(m.clusterGrids))
+	}
+	next, _ = m.Update(hostsCmd())
+	m = next.(DashboardModel)
+	if len(m.clusterGrids) != 3 || m.clusterGrids[0].MaxRow != 7 {
+		t.Fatalf("expected empty desks from known hosts, got %+v", len(m.clusterGrids))
+	}
+	if loc := m.clusterGrids[m.clusterIdx].Seats[m.clusterRowCursor][m.clusterSeatCursor].Location; loc == nil || loc.User.Login != "yuakdik" {
+		t.Errorf("cursor should stay on the user's desk, got %+v", loc)
 	}
 }

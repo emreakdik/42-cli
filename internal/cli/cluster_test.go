@@ -443,3 +443,40 @@ func TestClusterTUIModelNavigationDetailAndRefresh(t *testing.T) {
 		t.Fatalf("expected refreshed 1 cluster (2x2), got %+v", m.grids)
 	}
 }
+
+func TestClusterTUIFillsEmptyDesksWhenHostsArrive(t *testing.T) {
+	locs := []api.Location{{ID: 1, Host: "k1r2s2", User: api.LocationUser{Login: "emre"}}}
+	m := newClusterTUIModel(context.Background(), &fakeClusterFetcher{}, 50, "Kocaeli", "emre", "", "k3", buildClusterGrids(locs), 100, 24, time.Now())
+	m.locations = locs
+	if m.Init() != nil {
+		t.Fatal("fresh hosts must not trigger a background request")
+	}
+	m.fetchHosts = true
+	if m.Init() == nil {
+		t.Fatal("expected a background host request")
+	}
+
+	// The requested empty cluster appears and gets focus.
+	next, _ := m.Update(clusterHostsMsg{hosts: []string{"k1r0s1", "k1r5s6", "k3r1s1"}})
+	got := next.(clusterTUIModel)
+	if len(got.grids) != 2 || got.grids[got.clusterIdx].Name != "k3" || got.statusNote != "" {
+		t.Fatalf("expected focus on k3, got idx=%d grids=%d note=%q", got.clusterIdx, len(got.grids), got.statusNote)
+	}
+
+	// After the user navigates, the cursor stays on the same desk even though row 0 was added above.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("m")})
+	next, _ = next.(clusterTUIModel).Update(clusterHostsMsg{hosts: []string{"k1r0s1", "k1r5s6", "k3r1s1"}})
+	got = next.(clusterTUIModel)
+	if seat, ok := got.selectedSeat(); !ok || seat.Location == nil || seat.Location.User.Login != "emre" {
+		t.Fatalf("cursor moved off the user's desk: %+v", seat)
+	}
+	if g := got.grids[0]; g.MaxRow != 6 || g.MaxSeat != 6 {
+		t.Errorf("expected empty desks to be filled in, got %dx%d", g.MaxRow, g.MaxSeat)
+	}
+
+	// A failed host request leaves the map as it is.
+	next, _ = got.Update(clusterHostsMsg{})
+	if len(next.(clusterTUIModel).grids) != 2 {
+		t.Error("empty host list must not clear the map")
+	}
+}
