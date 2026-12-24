@@ -10,6 +10,7 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"sort"
@@ -18,16 +19,14 @@ import (
 	"sync"
 	"time"
 
-	"golang.org/x/time/rate"
-
 	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/version"
 )
 
 const (
 	defaultBaseURL        = "https://api.intra.42.fr"
-	defaultRateRPS        = 1.5 // strictly below 42's 2 req/s limit
-	defaultRateBurst      = 2
+	defaultRateLimit      = 2 // 42 allows 2 requests per sliding second
+	defaultRateWindow     = 1050 * time.Millisecond
 	defaultMaxRetries     = 2 // 3 total attempts (initial + 2 retries)
 	defaultAttemptTimeout = 10 * time.Second
 	defaultBaseBackoff    = 500 * time.Millisecond
@@ -96,7 +95,7 @@ type Client struct {
 	baseURL        string
 	cacheProxyURL  string
 	httpClient     *http.Client
-	limiter        *rate.Limiter
+	limiter        *windowLimiter
 	cache          cache.Cache
 	noCache        bool
 	tokenProvider  TokenProvider
@@ -127,11 +126,11 @@ func WithHTTPClient(hc *http.Client) Option {
 	}
 }
 
-// WithRateLimit sets a custom requests-per-second limit and burst size.
+// WithRateLimit allows burst requests at once and rps requests per second on average.
 func WithRateLimit(rps float64, burst int) Option {
 	return func(c *Client) {
 		if rps > 0 && burst > 0 {
-			c.limiter = rate.NewLimiter(rate.Limit(rps), burst)
+			c.limiter = newWindowLimiter(burst, time.Duration(float64(burst)/rps*float64(time.Second)))
 		}
 	}
 }
@@ -216,7 +215,7 @@ func NewClient(opts ...Option) *Client {
 	c := &Client{
 		baseURL:        defaultBaseURL,
 		httpClient:     &http.Client{Transport: transport, Timeout: 45 * time.Second},
-		limiter:        rate.NewLimiter(rate.Limit(defaultRateRPS), defaultRateBurst),
+		limiter:        newWindowLimiter(defaultRateLimit, defaultRateWindow),
 		maxRetries:     defaultMaxRetries,
 		attemptTimeout: defaultAttemptTimeout,
 		baseBackoff:    defaultBaseBackoff,
@@ -1120,10 +1119,9 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			})
 		}
 
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return nil, fmt.Errorf("rate limiter wait: %w", err)
-			}
+		start, err := c.limiter.Wait(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rate limiter wait: %w", err)
 		}
 
 		attemptCtx := ctx
@@ -1136,6 +1134,9 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		if len(bodyBytes) > 0 {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
+		attemptCtx = httptrace.WithClientTrace(attemptCtx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { c.limiter.Sent(start) },
+		})
 		req, err := http.NewRequestWithContext(attemptCtx, method, c.baseURL+path, bodyReader)
 		if err != nil {
 			if cancelAttempt != nil {
@@ -1156,7 +1157,7 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 				cancelAttempt()
 			}
 			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
-				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -1171,7 +1172,7 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		}
 		if readErr != nil {
 			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
-				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -1199,7 +1200,11 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		shouldRetryStatus := resp.StatusCode == http.StatusTooManyRequests ||
 			(isIdempotent && isRetryableHTTPStatus(resp.StatusCode))
 		if shouldRetryStatus && attempt+1 < maxAttempts {
-			if waitErr := c.waitBackoff(ctx, resp.Header.Get("Retry-After"), attempt); waitErr != nil {
+			delay := c.computeBackoffDelay(resp.Header.Get("Retry-After"), attempt)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				c.limiter.Pause(delay)
+			}
+			if waitErr := sleepBackoff(ctx, delay); waitErr != nil {
 				return nil, waitErr
 			}
 			continue
@@ -1243,8 +1248,7 @@ func isRetryableNetError(err error) bool {
 		strings.Contains(msg, "timeout")
 }
 
-func (c *Client) waitBackoff(ctx context.Context, retryAfterHeader string, attempt int) error {
-	delay := c.computeBackoffDelay(retryAfterHeader, attempt)
+func sleepBackoff(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {
