@@ -94,6 +94,9 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 		extra = append(extra, func() { evals, _ = client.GetMyUpcomingEvaluations(ctx) })
 	}
 	maxWait := coalitionWait
+	if login == "" {
+		maxWait = ownCoalitionWait(client, user.ID)
+	}
 	if opts != nil && opts.jsonOut {
 		maxWait = 0 // scripts need complete data
 	}

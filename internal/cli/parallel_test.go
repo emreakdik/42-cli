@@ -60,3 +60,12 @@ func TestFetchProfileExtras(t *testing.T) {
 		})
 	}
 }
+
+func TestOwnCoalitionWait(t *testing.T) {
+	if got := ownCoalitionWait(fakeExtras{}, 1); got != firstCoalitionWait {
+		t.Errorf("without a cached copy: %v", got)
+	}
+	if got := ownCoalitionWait(fakeExtras{cached: []api.Coalition{{Name: "old"}}}, 1); got != coalitionWait {
+		t.Errorf("with a cached copy: %v", got)
+	}
+}

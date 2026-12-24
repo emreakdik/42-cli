@@ -12,6 +12,18 @@ import (
 // but regularly takes 42 several seconds.
 const coalitionWait = time.Second
 
+// firstCoalitionWait applies to the user's own profile until a copy is cached. Giving up after
+// coalitionWait every time would mean never having one to show while 42 is slow.
+const firstCoalitionWait = 3 * time.Second
+
+// ownCoalitionWait picks the wait for the user's own profile.
+func ownCoalitionWait(f profileExtrasFetcher, userID int) time.Duration {
+	if len(f.CachedUserCoalitions(userID)) == 0 {
+		return firstCoalitionWait
+	}
+	return coalitionWait
+}
+
 // inParallel runs independent requests at the same time and waits for all of them.
 // The API client keeps them within 42's rate limit.
 func inParallel(fns ...func()) {
