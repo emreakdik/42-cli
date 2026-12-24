@@ -13,6 +13,7 @@ type pageOptions struct {
 	workers int           // maximum pages in flight at once
 	ttl     time.Duration // per-page cache TTL (0 disables page caching)
 	timeout time.Duration // per-attempt timeout override (0 keeps the client default)
+	heavy   bool          // 42 needs seconds to build each page, so retry timeouts only once
 }
 
 // fetchPages downloads a paginated list with at most opts.workers requests in flight and returns
@@ -47,7 +48,7 @@ func fetchPages[T any](ctx context.Context, c *Client, opts pageOptions, pathFor
 			mu.Unlock()
 
 			var batch []T
-			total, err := c.getJSONWith(ctx, pathFor(page), opts.ttl, &batch, requestOptions{timeout: opts.timeout})
+			total, err := c.getJSONWith(ctx, pathFor(page), opts.ttl, &batch, requestOptions{timeout: opts.timeout, heavy: opts.heavy})
 
 			mu.Lock()
 			if err != nil {

@@ -1,6 +1,8 @@
 const FT_API_BASE = "https://api.intra.42.fr";
 const OAUTH_SCOPES = "public projects profile";
 const UPSTREAM_TIMEOUT_MS = 8000;
+// Must stay below the CLI's 10s edge timeout, or the CLI gives up before a slow answer arrives.
+const PROXY_TIMEOUT_MS = 9000;
 const REVALIDATE_LOCK_MS = 10000;
 
 // Strict allowlist of shared, non-personal GET endpoints eligible for Cloudflare edge caching.
@@ -240,7 +242,7 @@ async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, r
       Accept: "application/json",
       "User-Agent": "42-cli-broker/1.1",
     },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
   });
 
   if (!upstreamResp.ok) {
@@ -254,6 +256,9 @@ async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, r
     "Cache-Control": `public, max-age=${totalAge}`,
     "X-Cached-At": String(Date.now()),
   };
+  // The CLI plans parallel page downloads from the list size.
+  const total = upstreamResp.headers.get("X-Total");
+  if (total) headers["X-Total"] = total;
   await cache.put(cacheKey, new Response(bodyBytes, { status: 200, headers }));
   return { ok: true, status: 200, bodyBytes, headers };
 }

@@ -102,6 +102,7 @@ type Client struct {
 	tokenProvider  TokenProvider
 	maxRetries     int
 	identityScope  string
+	edge           edgeState
 	attemptTimeout time.Duration
 	baseBackoff    time.Duration
 	observer       RequestObserver
@@ -839,7 +840,7 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 	// Finished pages are cached individually so a failed run resumes where it stopped.
 	const pageSize = 30
 	all, err := fetchPages[Project](ctx, c, pageOptions{
-		size: pageSize, max: 40, workers: 4, ttl: ttlGraphData, timeout: 20 * time.Second,
+		size: pageSize, max: 40, workers: 4, ttl: ttlGraphData, timeout: 20 * time.Second, heavy: true,
 	}, func(page int) string {
 		return fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
 	})
@@ -1031,6 +1032,7 @@ func (c *Client) deleteReq(ctx context.Context, path string) error {
 // requestOptions tunes a single API call.
 type requestOptions struct {
 	timeout time.Duration // per-attempt timeout for GET requests (0 keeps the client default)
+	heavy   bool          // retry a slow or broken response only once; 42 needs seconds for each try
 }
 
 // apiResponse is a successful response body plus the list size reported by 42 (0 if unknown).
@@ -1095,11 +1097,54 @@ func (c *Client) isSharedCacheablePath(rawPath string) bool {
 	return false
 }
 
+const (
+	// edgeTimeout leaves the Worker (9s upstream timeout) time to answer.
+	edgeTimeout = 10 * time.Second
+	// edgeCooldown is how long an unreachable Worker is skipped, so it delays one request only.
+	edgeCooldown = time.Minute
+)
+
+// edgeState remembers how the Worker behaved recently.
+type edgeState struct {
+	mu        sync.Mutex
+	hot       bool // the last answer came from its cache, so it did not cost a 42 request
+	downUntil time.Time
+}
+
+// waitForEdge reports whether to ask the Worker. A cache miss there becomes a request to 42, so
+// calls count toward the rate limit until the Worker is known to answer from its cache.
+func (c *Client) waitForEdge(ctx context.Context) bool {
+	c.edge.mu.Lock()
+	down, hot := time.Now().Before(c.edge.downUntil), c.edge.hot
+	c.edge.mu.Unlock()
+	if down {
+		return false
+	}
+	if !hot {
+		if _, err := c.limiter.Wait(ctx); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) recordEdge(hot, down bool) {
+	c.edge.mu.Lock()
+	defer c.edge.mu.Unlock()
+	c.edge.hot = hot
+	if down {
+		c.edge.downUntil = time.Now().Add(edgeCooldown)
+	}
+}
+
 func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) (*apiResponse, bool) {
 	if !c.isSharedCacheablePath(path) {
 		return nil, false
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	if !c.waitForEdge(ctx) {
+		return nil, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, edgeTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.cacheProxyURL+"/cache"+path, nil)
@@ -1115,9 +1160,15 @@ func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) (*apiR
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.recordEdge(false, ctx.Err() == nil)
 		return nil, false
 	}
 	defer resp.Body.Close()
+	xCache := resp.Header.Get("X-Cache")
+	c.recordEdge(xCache == "HIT" || xCache == "STALE", false)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.limiter.Pause(time.Second) // 42 rejected the Worker's request on our behalf
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, false
@@ -1173,6 +1224,11 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		attemptTimeout = opts.timeout
 	}
 
+	maxNetRetries := maxAttempts - 1
+	if opts.heavy {
+		maxNetRetries = min(maxNetRetries, 1)
+	}
+	netRetries := 0
 	refreshedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
@@ -1222,7 +1278,8 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			if cancelAttempt != nil {
 				cancelAttempt()
 			}
-			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
+			if isIdempotent && netRetries < maxNetRetries && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
+				netRetries++
 				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
@@ -1237,7 +1294,8 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			cancelAttempt()
 		}
 		if readErr != nil {
-			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
+			if isIdempotent && netRetries < maxNetRetries && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
+				netRetries++
 				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
