@@ -200,7 +200,7 @@ func runSlotList(parentCtx context.Context, opts *rootOptions, raw bool, out io.
 }
 
 func runSlotAvailable(parentCtx context.Context, opts *rootOptions, query string, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, projectLookupTimeout)
 	defer cancel()
 
 	client, err := buildAPIClient(opts)

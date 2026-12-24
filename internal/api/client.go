@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
@@ -43,6 +44,8 @@ const (
 	ttlEvents          = 2 * time.Minute
 	ttlCursusProjects  = 15 * time.Minute
 	ttlGraphData       = 60 * time.Minute
+	ttlCatalog         = 24 * time.Hour
+	maxStaleCatalog    = 30 * 24 * time.Hour
 	ttlActiveLocations = 30 * time.Second
 	ttlCampusLayout    = 24 * time.Hour
 	ttlProjectPeers    = 1 * time.Minute
@@ -728,22 +731,26 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 		}
 	}
 
-	const pageSize = 100
-	const maxPages = 10
-	for page := 1; page <= maxPages; page++ {
-		path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
-		var batch []Project
-		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
-			return nil, fmt.Errorf("get projects for cursus %d (page %d): %w", cursusID, page, err)
+	// Projects are heavy (~50 KB each): 100 per page takes 42 longer than the attempt timeout.
+	// Finished pages are cached individually so a failed run resumes where it stopped.
+	const pageSize = 30
+	all, err := fetchPages[Project](ctx, c, pageOptions{
+		size: pageSize, max: 40, workers: 4, ttl: ttlGraphData, timeout: 20 * time.Second,
+	}, func(page int) string {
+		return fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
+	})
+	if err != nil {
+		var stale []Project
+		if c.cache != nil && !c.noCache && ctx.Err() == nil {
+			if hit, sErr := c.cache.GetStale(cacheKey, &stale, maxStaleCatalog); sErr == nil && hit {
+				return stale, nil
+			}
 		}
-		all = append(all, batch...)
-		if len(batch) < pageSize {
-			break
-		}
+		return nil, fmt.Errorf("get projects for cursus %d: %w", cursusID, err)
 	}
 
 	if c.cache != nil {
-		_ = c.cache.Set(cacheKey, all, ttlGraphData)
+		_ = c.cache.Set(cacheKey, all, ttlCatalog)
 	}
 	return all, nil
 }
@@ -779,23 +786,35 @@ func (c *Client) GetProjectDataBySessions(ctx context.Context, sessionIDs []int)
 	}
 	sort.Ints(unique)
 
-	const batchSize = 60
-	var out []ProjectData
+	const batchSize = 100
+	var paths []string
 	for start := 0; start < len(unique); start += batchSize {
-		end := start + batchSize
-		if end > len(unique) {
-			end = len(unique)
-		}
+		end := min(start+batchSize, len(unique))
 		parts := make([]string, 0, end-start)
 		for _, id := range unique[start:end] {
 			parts = append(parts, strconv.Itoa(id))
 		}
-		path := "/v2/project_data?filter[project_session_id]=" + strings.Join(parts, ",") + "&page[size]=100"
-		var batch []ProjectData
-		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
-			return nil, fmt.Errorf("get project_data batch: %w", err)
+		paths = append(paths, "/v2/project_data?filter[project_session_id]="+strings.Join(parts, ",")+"&page[size]=100")
+	}
+
+	results := make([][]ProjectData, len(paths))
+	errs := make([]error, len(paths))
+	var wg sync.WaitGroup
+	for i, path := range paths {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = c.getJSON(ctx, path, ttlCatalog, &results[i])
+		}()
+	}
+	wg.Wait()
+
+	var out []ProjectData
+	for i := range paths {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("get project_data batch: %w", errs[i])
 		}
-		out = append(out, batch...)
+		out = append(out, results[i]...)
 	}
 	return out, nil
 }
@@ -888,12 +907,12 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, payload any,
 			return fmt.Errorf("encode request for %s %s: %w", method, path, err)
 		}
 	}
-	raw, err := c.doWithAuthAndRateLimit(ctx, method, path, bodyBytes)
+	resp, err := c.doWithAuthAndRateLimit(ctx, method, path, bodyBytes, requestOptions{})
 	if err != nil {
 		return err
 	}
-	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, dst); err != nil {
+	if dst != nil && len(bytes.TrimSpace(resp.body)) > 0 {
+		if err := json.Unmarshal(resp.body, dst); err != nil {
 			return fmt.Errorf("decode response for %s %s: %w", method, path, err)
 		}
 	}
@@ -901,30 +920,53 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, payload any,
 }
 
 func (c *Client) deleteReq(ctx context.Context, path string) error {
-	_, err := c.doWithAuthAndRateLimit(ctx, http.MethodDelete, path, nil)
+	_, err := c.doWithAuthAndRateLimit(ctx, http.MethodDelete, path, nil, requestOptions{})
 	return err
 }
 
+// requestOptions tunes a single API call.
+type requestOptions struct {
+	timeout time.Duration // per-attempt timeout for GET requests (0 keeps the client default)
+}
+
+// apiResponse is a successful response body plus the list size reported by 42 (0 if unknown).
+type apiResponse struct {
+	body  []byte
+	total int
+}
+
+func newAPIResponse(resp *http.Response, body []byte) *apiResponse {
+	total, _ := strconv.Atoi(resp.Header.Get("X-Total"))
+	return &apiResponse{body: body, total: total}
+}
+
 func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, dst any) error {
+	_, err := c.getJSONWith(ctx, path, ttl, dst, requestOptions{})
+	return err
+}
+
+// getJSONWith is getJSON with per-request options. It also returns the X-Total list size
+// (0 when unknown, including on cache hits).
+func (c *Client) getJSONWith(ctx context.Context, path string, ttl time.Duration, dst any, opts requestOptions) (int, error) {
 	cacheKey := "GET:" + c.baseURL + path
 	if c.cache != nil && !c.noCache && ttl > 0 {
 		if hit, err := c.cache.Get(cacheKey, dst); err == nil && hit {
-			return nil
+			return 0, nil
 		}
 	}
 
-	raw, err := c.doWithAuthAndRateLimit(ctx, http.MethodGet, path, nil)
+	resp, err := c.doWithAuthAndRateLimit(ctx, http.MethodGet, path, nil, opts)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("decode response for %s: %w", path, err)
+	if err := json.Unmarshal(resp.body, dst); err != nil {
+		return 0, fmt.Errorf("decode response for %s: %w", path, err)
 	}
 
 	if c.cache != nil && ttl > 0 {
 		_ = c.cache.Set(cacheKey, dst, ttl)
 	}
-	return nil
+	return resp.total, nil
 }
 
 func (c *Client) notifyObserver(ev RequestEvent) {
@@ -949,7 +991,7 @@ func (c *Client) isSharedCacheablePath(rawPath string) bool {
 	return false
 }
 
-func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byte, bool) {
+func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) (*apiResponse, bool) {
 	if !c.isSharedCacheablePath(path) {
 		return nil, false
 	}
@@ -980,10 +1022,10 @@ func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byt
 	if err != nil || len(body) > maxResponseBytes {
 		return nil, false
 	}
-	return body, true
+	return newAPIResponse(resp, body), true
 }
 
-func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte) ([]byte, error) {
+func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte, opts requestOptions) (*apiResponse, error) {
 	if c.tokenProvider == nil {
 		return nil, errors.New("token provider is not configured")
 	}
@@ -1017,9 +1059,14 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 	// Route allowlisted shared GET endpoints through the Cloudflare Worker edge cache first,
 	// falling back seamlessly to direct 42 API calls on any proxy error.
 	if method == http.MethodGet && c.isSharedCacheablePath(path) {
-		if cachedBody, ok := c.tryEdgeCacheGet(ctx, path, token); ok {
-			return cachedBody, nil
+		if cached, ok := c.tryEdgeCacheGet(ctx, path, token); ok {
+			return cached, nil
 		}
+	}
+
+	attemptTimeout := c.attemptTimeout
+	if opts.timeout > 0 {
+		attemptTimeout = opts.timeout
 	}
 
 	refreshedOnce := false
@@ -1042,8 +1089,8 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 
 		attemptCtx := ctx
 		var cancelAttempt context.CancelFunc
-		if isIdempotent && c.attemptTimeout > 0 {
-			attemptCtx, cancelAttempt = context.WithTimeout(ctx, c.attemptTimeout)
+		if isIdempotent && attemptTimeout > 0 {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, attemptTimeout)
 		}
 
 		var bodyReader io.Reader
@@ -1097,7 +1144,7 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return respBody, nil
+			return newAPIResponse(resp, respBody), nil
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && !refreshedOnce {

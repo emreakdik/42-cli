@@ -218,7 +218,7 @@ func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
 		Short: "Open the project page on 42 Intra in your browser",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx, cancel := context.WithTimeout(cmd.Context(), 20*time.Second)
+			ctx, cancel := context.WithTimeout(cmd.Context(), projectLookupTimeout)
 			defer cancel()
 			client, err := buildAPIClient(opts)
 			if err != nil {
@@ -250,6 +250,10 @@ func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
 		},
 	}
 }
+
+// projectLookupTimeout covers resolving a project the student is not enrolled in, which may
+// download the whole cursus catalog the first time.
+const projectLookupTimeout = 75 * time.Second
 
 func runProjectList(parentCtx context.Context, opts *rootOptions, statusFilter string, allCursus bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
@@ -399,7 +403,7 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 }
 
 func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, projectLookupTimeout)
 	defer cancel()
 
 	client, err := buildAPIClient(opts)
@@ -859,7 +863,7 @@ func handleMutationError(action, name, slug, intraURL string, openWeb bool, out 
 }
 
 func runProjectSubject(parentCtx context.Context, opts *rootOptions, query, lang, outputPath string, noOpen, urlOnly bool, out io.Writer) error {
-	ctx, cancel := context.WithTimeout(parentCtx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(parentCtx, projectLookupTimeout)
 	defer cancel()
 
 	client, err := buildAPIClient(opts)
