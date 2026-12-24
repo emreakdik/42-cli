@@ -107,23 +107,26 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 		statuses = []string{"searching_a_group"}
 	}
 
-	entries, err := client.GetProjectUsersByCampus(ctx, projID, campusID, statuses)
+	var entries []api.ProjectUserEntry
+	var locs []api.Location
+	inParallel(
+		func() { entries, err = client.GetProjectUsersByCampus(ctx, projID, campusID, statuses) },
+		func() { locs, _ = client.GetCampusActiveLocations(ctx, campusID) },
+	)
 	if err != nil {
 		return err
 	}
 
 	// Cross-reference live campus locations so students currently at a desk are badged & sorted first.
 	activeHosts := make(map[string]string)
-	if locs, lErr := client.GetCampusActiveLocations(ctx, campusID); lErr == nil {
-		for _, loc := range locs {
-			login := strings.ToLower(strings.TrimSpace(loc.User.Login))
-			host := strings.TrimSpace(loc.Host)
-			if dot := strings.IndexByte(host, '.'); dot > 0 {
-				host = host[:dot]
-			}
-			if login != "" && host != "" {
-				activeHosts[login] = host
-			}
+	for _, loc := range locs {
+		login := strings.ToLower(strings.TrimSpace(loc.User.Login))
+		host := strings.TrimSpace(loc.Host)
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			host = host[:dot]
+		}
+		if login != "" && host != "" {
+			activeHosts[login] = host
 		}
 	}
 

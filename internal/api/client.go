@@ -10,14 +10,14 @@ import (
 	"math/rand/v2"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
-
-	"golang.org/x/time/rate"
 
 	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/version"
@@ -25,8 +25,8 @@ import (
 
 const (
 	defaultBaseURL        = "https://api.intra.42.fr"
-	defaultRateRPS        = 1.5 // strictly below 42's 2 req/s limit
-	defaultRateBurst      = 2
+	defaultRateLimit      = 2 // 42 allows 2 requests per sliding second
+	defaultRateWindow     = 1050 * time.Millisecond
 	defaultMaxRetries     = 2 // 3 total attempts (initial + 2 retries)
 	defaultAttemptTimeout = 10 * time.Second
 	defaultBaseBackoff    = 500 * time.Millisecond
@@ -34,6 +34,7 @@ const (
 	maxResponseBytes      = 32 << 20 // 32 MB safety cap for large paginated lists
 
 	ttlProfile         = 2 * time.Minute
+	ttlIdentity        = 24 * time.Hour
 	ttlCoalitions      = 10 * time.Minute
 	ttlLocationStats   = 5 * time.Minute
 	ttlEvaluations     = 1 * time.Minute
@@ -43,8 +44,11 @@ const (
 	ttlEvents          = 2 * time.Minute
 	ttlCursusProjects  = 15 * time.Minute
 	ttlGraphData       = 60 * time.Minute
+	ttlCatalog         = 24 * time.Hour
+	maxStaleCatalog    = 30 * 24 * time.Hour
 	ttlActiveLocations = 30 * time.Second
 	ttlCampusLayout    = 24 * time.Hour
+	ttlPartialLayout   = 10 * time.Minute
 	ttlProjectPeers    = 1 * time.Minute
 )
 
@@ -92,11 +96,13 @@ type Client struct {
 	baseURL        string
 	cacheProxyURL  string
 	httpClient     *http.Client
-	limiter        *rate.Limiter
+	limiter        *windowLimiter
 	cache          cache.Cache
 	noCache        bool
 	tokenProvider  TokenProvider
 	maxRetries     int
+	identityScope  string
+	edge           edgeState
 	attemptTimeout time.Duration
 	baseBackoff    time.Duration
 	observer       RequestObserver
@@ -123,11 +129,11 @@ func WithHTTPClient(hc *http.Client) Option {
 	}
 }
 
-// WithRateLimit sets a custom requests-per-second limit and burst size.
+// WithRateLimit allows burst requests at once and rps requests per second on average.
 func WithRateLimit(rps float64, burst int) Option {
 	return func(c *Client) {
 		if rps > 0 && burst > 0 {
-			c.limiter = rate.NewLimiter(rate.Limit(rps), burst)
+			c.limiter = newWindowLimiter(burst, time.Duration(float64(burst)/rps*float64(time.Second)))
 		}
 	}
 }
@@ -150,6 +156,14 @@ func WithNoCache(noCache bool) Option {
 func WithTokenProvider(tp TokenProvider) Option {
 	return func(c *Client) {
 		c.tokenProvider = tp
+	}
+}
+
+// WithIdentityScope separates the cached identity of different sign-ins sharing one cache,
+// for example by config file path.
+func WithIdentityScope(scope string) Option {
+	return func(c *Client) {
+		c.identityScope = scope
 	}
 }
 
@@ -212,7 +226,7 @@ func NewClient(opts ...Option) *Client {
 	c := &Client{
 		baseURL:        defaultBaseURL,
 		httpClient:     &http.Client{Transport: transport, Timeout: 45 * time.Second},
-		limiter:        rate.NewLimiter(rate.Limit(defaultRateRPS), defaultRateBurst),
+		limiter:        newWindowLimiter(defaultRateLimit, defaultRateWindow),
 		maxRetries:     defaultMaxRetries,
 		attemptTimeout: defaultAttemptTimeout,
 		baseBackoff:    defaultBaseBackoff,
@@ -229,7 +243,41 @@ func (c *Client) GetMe(ctx context.Context) (*User, error) {
 	if err := c.getJSON(ctx, "/v2/me", ttlProfile, &user); err != nil {
 		return nil, fmt.Errorf("get /v2/me: %w", err)
 	}
+	if c.cache != nil && user.ID > 0 {
+		_ = c.cache.Set(c.identityCacheKey(), User{
+			ID: user.ID, Login: user.Login, Campus: user.Campus, CursusUsers: user.CursusUsers,
+		}, ttlIdentity)
+	}
 	return &user, nil
+}
+
+// GetIdentity returns the signed-in student's ID, login, campus and cursus, which rarely change
+// and are therefore reused for a day. Every other field may be empty; use GetMe for those.
+func (c *Client) GetIdentity(ctx context.Context) (*User, error) {
+	if c.cache != nil && !c.noCache {
+		var user User
+		if hit, err := c.cache.Get(c.identityCacheKey(), &user); err == nil && hit && user.ID > 0 && len(user.Campus) > 0 {
+			return &user, nil
+		}
+	}
+	return c.GetMe(ctx)
+}
+
+// ForgetUser drops cached data that belongs to whoever is signed in. Call it on login and logout.
+func (c *Client) ForgetUser() {
+	if c.cache == nil {
+		return
+	}
+	_ = c.cache.Delete(c.identityCacheKey())
+	c.InvalidateCache(
+		"/v2/me",
+		"/v2/me/scale_teams?filter[future]=true&sort=begin_at",
+		"/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100",
+	)
+}
+
+func (c *Client) identityCacheKey() string {
+	return "IDENTITY:" + c.baseURL + ":" + c.identityScope
 }
 
 // GetUser fetches a 42 user by login or numeric ID via GET /v2/users/:id.
@@ -276,6 +324,16 @@ func (c *Client) GetUserCoalitions(ctx context.Context, userID int) ([]Coalition
 		return nil, fmt.Errorf("get coalitions for user %d: %w", userID, err)
 	}
 	return coalitions, nil
+}
+
+// CachedUserCoalitions returns the locally cached coalitions without any request, even when expired.
+func (c *Client) CachedUserCoalitions(userID int) []Coalition {
+	var coalitions []Coalition
+	if c.cache != nil {
+		key := fmt.Sprintf("GET:%s/v2/users/%d/coalitions", c.baseURL, userID)
+		_, _ = c.cache.GetStale(key, &coalitions, maxStaleCatalog)
+	}
+	return coalitions
 }
 
 // GetUserLocationStats fetches daily campus logtime durations via GET /v2/users/:id/locations_stats.
@@ -442,9 +500,14 @@ func (c *Client) campusKnownHostsCacheKey(campusID int) string {
 	return fmt.Sprintf("CAMPUS_KNOWN_HOSTS:%s/v2/campus/%d/locations", c.baseURL, campusID)
 }
 
+// knownHostWindows are the look-back periods (in days) tried to find enough recent sessions.
+// Without a date range 42 sorts the campus's entire session history, which often times out.
+var knownHostWindows = []int{7, 30, 180}
+
 // GetCampusKnownHosts fetches recently seen workstation hostnames for a campus
 // (via recent /v2/campus/:id/locations sorted by -begin_at) and caches them for 24h
 // so empty edge rows and temporarily empty clusters stay visible in cluster grids.
+// If 42 fails midway it returns the hosts gathered so far, or an expired cached list.
 func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error) {
 	if campusID <= 0 {
 		return nil, errors.New("campus id must be positive")
@@ -458,43 +521,76 @@ func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]strin
 		}
 	}
 
-	seen := make(map[string]struct{})
 	const pageSize = 100
-	const maxPages = 3
-	for page := 1; page <= maxPages; page++ {
-		path := fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&page[size]=%d&page[number]=%d", campusID, pageSize, page)
-		var batch []Location
-		if err := c.getJSON(ctx, path, 0, &batch); err != nil {
-			if len(seen) == 0 {
-				return nil, fmt.Errorf("get recent locations for campus %d (page %d): %w", campusID, page, err)
-			}
-			break
-		}
-		for _, loc := range batch {
-			host := strings.TrimSpace(loc.Host)
-			if dot := strings.IndexByte(host, '.'); dot > 0 {
-				host = host[:dot]
-			}
-			if host == "" {
-				continue
-			}
-			lower := strings.ToLower(host)
-			if _, ok := seen[lower]; ok {
-				continue
-			}
-			seen[lower] = struct{}{}
-			hosts = append(hosts, host)
-		}
-		if len(batch) < pageSize {
+	var sessions []Location
+	var err error
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	for _, days := range knownHostWindows {
+		from := today.AddDate(0, 0, -days).Format(time.RFC3339)
+		to := today.AddDate(0, 0, 2).Format(time.RFC3339)
+		sessions, err = fetchPages[Location](ctx, c, pageOptions{size: pageSize, max: 3, workers: 2}, func(page int) string {
+			return fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&range[begin_at]=%s,%s&page[size]=%d&page[number]=%d",
+				campusID, from, to, pageSize, page)
+		})
+		if err != nil || len(sessions) >= pageSize {
 			break
 		}
 	}
 
-	sort.Strings(hosts)
+	hosts = uniqueHosts(sessions)
+	if err != nil {
+		if cached, _ := c.CachedCampusKnownHosts(campusID); len(cached) > len(hosts) {
+			return cached, nil
+		}
+		if len(hosts) > 0 {
+			if c.cache != nil {
+				_ = c.cache.Set(cacheKey, hosts, ttlPartialLayout) // good enough until a retry
+			}
+			return hosts, nil
+		}
+		return nil, fmt.Errorf("get recent locations for campus %d: %w", campusID, err)
+	}
 	if c.cache != nil {
 		_ = c.cache.Set(cacheKey, hosts, ttlCampusLayout)
 	}
 	return hosts, nil
+}
+
+// CachedCampusKnownHosts returns the locally cached hostnames without any request, even when
+// expired. fresh reports whether they are recent enough to skip GetCampusKnownHosts.
+func (c *Client) CachedCampusKnownHosts(campusID int) (hosts []string, fresh bool) {
+	if c.cache == nil {
+		return nil, false
+	}
+	cacheKey := c.campusKnownHostsCacheKey(campusID)
+	if hit, err := c.cache.Get(cacheKey, &hosts); err == nil && hit {
+		return hosts, !c.noCache
+	}
+	_, _ = c.cache.GetStale(cacheKey, &hosts, maxStaleCatalog)
+	return hosts, false
+}
+
+// uniqueHosts returns the sorted short hostnames in sessions, ignoring case and domain suffixes.
+func uniqueHosts(sessions []Location) []string {
+	seen := make(map[string]struct{})
+	var hosts []string
+	for _, loc := range sessions {
+		host := strings.TrimSpace(loc.Host)
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			host = host[:dot]
+		}
+		if host == "" {
+			continue
+		}
+		lower := strings.ToLower(host)
+		if _, ok := seen[lower]; ok {
+			continue
+		}
+		seen[lower] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
+	return hosts
 }
 
 // GetCampusEvents fetches events for a campus via GET /v2/campus/:id/events.
@@ -578,7 +674,7 @@ func (c *Client) GetProject(ctx context.Context, idOrSlug string) (*Project, err
 	}
 	var project Project
 	path := "/v2/projects/" + url.PathEscape(idOrSlug)
-	if err := c.getJSON(ctx, path, ttlProject, &project); err != nil {
+	if err := c.getJSON(ctx, path, ttlCatalog, &project); err != nil {
 		return nil, fmt.Errorf("get project %q: %w", idOrSlug, err)
 	}
 	return &project, nil
@@ -591,7 +687,19 @@ func (c *Client) GetProjectAttachments(ctx context.Context, projectID int) ([]At
 	}
 	var atts []Attachment
 	path := fmt.Sprintf("/v2/projects/%d/attachments", projectID)
+	// 42 forbids this endpoint to most students; remember that instead of asking every time.
+	forbiddenKey := "FORBIDDEN:" + c.baseURL + path
+	if c.cache != nil && !c.noCache {
+		var forbidden bool
+		if hit, err := c.cache.Get(forbiddenKey, &forbidden); err == nil && hit && forbidden {
+			return nil, fmt.Errorf("get attachments for project %d: %w", projectID, &APIError{StatusCode: http.StatusForbidden})
+		}
+	}
 	if err := c.getJSON(ctx, path, ttlProject, &atts); err != nil {
+		var apiErr *APIError
+		if c.cache != nil && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+			_ = c.cache.Set(forbiddenKey, true, ttlProject)
+		}
 		return nil, fmt.Errorf("get attachments for project %d: %w", projectID, err)
 	}
 	return atts, nil
@@ -728,22 +836,26 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 		}
 	}
 
-	const pageSize = 100
-	const maxPages = 10
-	for page := 1; page <= maxPages; page++ {
-		path := fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
-		var batch []Project
-		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
-			return nil, fmt.Errorf("get projects for cursus %d (page %d): %w", cursusID, page, err)
+	// Projects are heavy (~50 KB each): 100 per page takes 42 longer than the attempt timeout.
+	// Finished pages are cached individually so a failed run resumes where it stopped.
+	const pageSize = 30
+	all, err := fetchPages[Project](ctx, c, pageOptions{
+		size: pageSize, max: 40, workers: 4, ttl: ttlGraphData, timeout: 20 * time.Second, heavy: true,
+	}, func(page int) string {
+		return fmt.Sprintf("/v2/cursus/%d/projects?page[size]=%d&page[number]=%d", cursusID, pageSize, page)
+	})
+	if err != nil {
+		var stale []Project
+		if c.cache != nil && !c.noCache && ctx.Err() == nil {
+			if hit, sErr := c.cache.GetStale(cacheKey, &stale, maxStaleCatalog); sErr == nil && hit {
+				return stale, nil
+			}
 		}
-		all = append(all, batch...)
-		if len(batch) < pageSize {
-			break
-		}
+		return nil, fmt.Errorf("get projects for cursus %d: %w", cursusID, err)
 	}
 
 	if c.cache != nil {
-		_ = c.cache.Set(cacheKey, all, ttlGraphData)
+		_ = c.cache.Set(cacheKey, all, ttlCatalog)
 	}
 	return all, nil
 }
@@ -779,23 +891,35 @@ func (c *Client) GetProjectDataBySessions(ctx context.Context, sessionIDs []int)
 	}
 	sort.Ints(unique)
 
-	const batchSize = 60
-	var out []ProjectData
+	const batchSize = 100
+	var paths []string
 	for start := 0; start < len(unique); start += batchSize {
-		end := start + batchSize
-		if end > len(unique) {
-			end = len(unique)
-		}
+		end := min(start+batchSize, len(unique))
 		parts := make([]string, 0, end-start)
 		for _, id := range unique[start:end] {
 			parts = append(parts, strconv.Itoa(id))
 		}
-		path := "/v2/project_data?filter[project_session_id]=" + strings.Join(parts, ",") + "&page[size]=100"
-		var batch []ProjectData
-		if err := c.getJSON(ctx, path, ttlGraphData, &batch); err != nil {
-			return nil, fmt.Errorf("get project_data batch: %w", err)
+		paths = append(paths, "/v2/project_data?filter[project_session_id]="+strings.Join(parts, ",")+"&page[size]=100")
+	}
+
+	results := make([][]ProjectData, len(paths))
+	errs := make([]error, len(paths))
+	var wg sync.WaitGroup
+	for i, path := range paths {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = c.getJSON(ctx, path, ttlCatalog, &results[i])
+		}()
+	}
+	wg.Wait()
+
+	var out []ProjectData
+	for i := range paths {
+		if errs[i] != nil {
+			return nil, fmt.Errorf("get project_data batch: %w", errs[i])
 		}
-		out = append(out, batch...)
+		out = append(out, results[i]...)
 	}
 	return out, nil
 }
@@ -888,12 +1012,12 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, payload any,
 			return fmt.Errorf("encode request for %s %s: %w", method, path, err)
 		}
 	}
-	raw, err := c.doWithAuthAndRateLimit(ctx, method, path, bodyBytes)
+	resp, err := c.doWithAuthAndRateLimit(ctx, method, path, bodyBytes, requestOptions{})
 	if err != nil {
 		return err
 	}
-	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
-		if err := json.Unmarshal(raw, dst); err != nil {
+	if dst != nil && len(bytes.TrimSpace(resp.body)) > 0 {
+		if err := json.Unmarshal(resp.body, dst); err != nil {
 			return fmt.Errorf("decode response for %s %s: %w", method, path, err)
 		}
 	}
@@ -901,30 +1025,54 @@ func (c *Client) sendJSON(ctx context.Context, method, path string, payload any,
 }
 
 func (c *Client) deleteReq(ctx context.Context, path string) error {
-	_, err := c.doWithAuthAndRateLimit(ctx, http.MethodDelete, path, nil)
+	_, err := c.doWithAuthAndRateLimit(ctx, http.MethodDelete, path, nil, requestOptions{})
 	return err
 }
 
+// requestOptions tunes a single API call.
+type requestOptions struct {
+	timeout time.Duration // per-attempt timeout for GET requests (0 keeps the client default)
+	heavy   bool          // retry a slow or broken response only once; 42 needs seconds for each try
+}
+
+// apiResponse is a successful response body plus the list size reported by 42 (0 if unknown).
+type apiResponse struct {
+	body  []byte
+	total int
+}
+
+func newAPIResponse(resp *http.Response, body []byte) *apiResponse {
+	total, _ := strconv.Atoi(resp.Header.Get("X-Total"))
+	return &apiResponse{body: body, total: total}
+}
+
 func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, dst any) error {
+	_, err := c.getJSONWith(ctx, path, ttl, dst, requestOptions{})
+	return err
+}
+
+// getJSONWith is getJSON with per-request options. It also returns the X-Total list size
+// (0 when unknown, including on cache hits).
+func (c *Client) getJSONWith(ctx context.Context, path string, ttl time.Duration, dst any, opts requestOptions) (int, error) {
 	cacheKey := "GET:" + c.baseURL + path
 	if c.cache != nil && !c.noCache && ttl > 0 {
 		if hit, err := c.cache.Get(cacheKey, dst); err == nil && hit {
-			return nil
+			return 0, nil
 		}
 	}
 
-	raw, err := c.doWithAuthAndRateLimit(ctx, http.MethodGet, path, nil)
+	resp, err := c.doWithAuthAndRateLimit(ctx, http.MethodGet, path, nil, opts)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		return fmt.Errorf("decode response for %s: %w", path, err)
+	if err := json.Unmarshal(resp.body, dst); err != nil {
+		return 0, fmt.Errorf("decode response for %s: %w", path, err)
 	}
 
 	if c.cache != nil && ttl > 0 {
 		_ = c.cache.Set(cacheKey, dst, ttl)
 	}
-	return nil
+	return resp.total, nil
 }
 
 func (c *Client) notifyObserver(ev RequestEvent) {
@@ -949,11 +1097,54 @@ func (c *Client) isSharedCacheablePath(rawPath string) bool {
 	return false
 }
 
-func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byte, bool) {
+const (
+	// edgeTimeout leaves the Worker (9s upstream timeout) time to answer.
+	edgeTimeout = 10 * time.Second
+	// edgeCooldown is how long an unreachable Worker is skipped, so it delays one request only.
+	edgeCooldown = time.Minute
+)
+
+// edgeState remembers how the Worker behaved recently.
+type edgeState struct {
+	mu        sync.Mutex
+	hot       bool // the last answer came from its cache, so it did not cost a 42 request
+	downUntil time.Time
+}
+
+// waitForEdge reports whether to ask the Worker. A cache miss there becomes a request to 42, so
+// calls count toward the rate limit until the Worker is known to answer from its cache.
+func (c *Client) waitForEdge(ctx context.Context) bool {
+	c.edge.mu.Lock()
+	down, hot := time.Now().Before(c.edge.downUntil), c.edge.hot
+	c.edge.mu.Unlock()
+	if down {
+		return false
+	}
+	if !hot {
+		if _, err := c.limiter.Wait(ctx); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Client) recordEdge(hot, down bool) {
+	c.edge.mu.Lock()
+	defer c.edge.mu.Unlock()
+	c.edge.hot = hot
+	if down {
+		c.edge.downUntil = time.Now().Add(edgeCooldown)
+	}
+}
+
+func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) (*apiResponse, bool) {
 	if !c.isSharedCacheablePath(path) {
 		return nil, false
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	if !c.waitForEdge(ctx) {
+		return nil, false
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, edgeTimeout)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, c.cacheProxyURL+"/cache"+path, nil)
@@ -969,9 +1160,15 @@ func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byt
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.recordEdge(false, ctx.Err() == nil)
 		return nil, false
 	}
 	defer resp.Body.Close()
+	xCache := resp.Header.Get("X-Cache")
+	c.recordEdge(xCache == "HIT" || xCache == "STALE", false)
+	if resp.StatusCode == http.StatusTooManyRequests {
+		c.limiter.Pause(time.Second) // 42 rejected the Worker's request on our behalf
+	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, false
@@ -980,10 +1177,10 @@ func (c *Client) tryEdgeCacheGet(ctx context.Context, path, token string) ([]byt
 	if err != nil || len(body) > maxResponseBytes {
 		return nil, false
 	}
-	return body, true
+	return newAPIResponse(resp, body), true
 }
 
-func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte) ([]byte, error) {
+func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string, bodyBytes []byte, opts requestOptions) (*apiResponse, error) {
 	if c.tokenProvider == nil {
 		return nil, errors.New("token provider is not configured")
 	}
@@ -1017,11 +1214,21 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 	// Route allowlisted shared GET endpoints through the Cloudflare Worker edge cache first,
 	// falling back seamlessly to direct 42 API calls on any proxy error.
 	if method == http.MethodGet && c.isSharedCacheablePath(path) {
-		if cachedBody, ok := c.tryEdgeCacheGet(ctx, path, token); ok {
-			return cachedBody, nil
+		if cached, ok := c.tryEdgeCacheGet(ctx, path, token); ok {
+			return cached, nil
 		}
 	}
 
+	attemptTimeout := c.attemptTimeout
+	if opts.timeout > 0 {
+		attemptTimeout = opts.timeout
+	}
+
+	maxNetRetries := maxAttempts - 1
+	if opts.heavy {
+		maxNetRetries = min(maxNetRetries, 1)
+	}
+	netRetries := 0
 	refreshedOnce := false
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
@@ -1034,22 +1241,24 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			})
 		}
 
-		if c.limiter != nil {
-			if err := c.limiter.Wait(ctx); err != nil {
-				return nil, fmt.Errorf("rate limiter wait: %w", err)
-			}
+		start, err := c.limiter.Wait(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("rate limiter wait: %w", err)
 		}
 
 		attemptCtx := ctx
 		var cancelAttempt context.CancelFunc
-		if isIdempotent && c.attemptTimeout > 0 {
-			attemptCtx, cancelAttempt = context.WithTimeout(ctx, c.attemptTimeout)
+		if isIdempotent && attemptTimeout > 0 {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, attemptTimeout)
 		}
 
 		var bodyReader io.Reader
 		if len(bodyBytes) > 0 {
 			bodyReader = bytes.NewReader(bodyBytes)
 		}
+		attemptCtx = httptrace.WithClientTrace(attemptCtx, &httptrace.ClientTrace{
+			WroteRequest: func(httptrace.WroteRequestInfo) { c.limiter.Sent(start) },
+		})
 		req, err := http.NewRequestWithContext(attemptCtx, method, c.baseURL+path, bodyReader)
 		if err != nil {
 			if cancelAttempt != nil {
@@ -1069,8 +1278,9 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			if cancelAttempt != nil {
 				cancelAttempt()
 			}
-			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
-				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+			if isIdempotent && netRetries < maxNetRetries && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(err) {
+				netRetries++
+				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -1084,8 +1294,9 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 			cancelAttempt()
 		}
 		if readErr != nil {
-			if isIdempotent && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
-				if waitErr := c.waitBackoff(ctx, "", attempt); waitErr != nil {
+			if isIdempotent && netRetries < maxNetRetries && attempt+1 < maxAttempts && ctx.Err() == nil && isRetryableNetError(readErr) {
+				netRetries++
+				if waitErr := sleepBackoff(ctx, c.computeBackoffDelay("", attempt)); waitErr != nil {
 					return nil, waitErr
 				}
 				continue
@@ -1097,7 +1308,7 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		}
 
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return respBody, nil
+			return newAPIResponse(resp, respBody), nil
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && !refreshedOnce {
@@ -1113,7 +1324,11 @@ func (c *Client) doWithAuthAndRateLimit(ctx context.Context, method, path string
 		shouldRetryStatus := resp.StatusCode == http.StatusTooManyRequests ||
 			(isIdempotent && isRetryableHTTPStatus(resp.StatusCode))
 		if shouldRetryStatus && attempt+1 < maxAttempts {
-			if waitErr := c.waitBackoff(ctx, resp.Header.Get("Retry-After"), attempt); waitErr != nil {
+			delay := c.computeBackoffDelay(resp.Header.Get("Retry-After"), attempt)
+			if resp.StatusCode == http.StatusTooManyRequests {
+				c.limiter.Pause(delay)
+			}
+			if waitErr := sleepBackoff(ctx, delay); waitErr != nil {
 				return nil, waitErr
 			}
 			continue
@@ -1157,8 +1372,7 @@ func isRetryableNetError(err error) bool {
 		strings.Contains(msg, "timeout")
 }
 
-func (c *Client) waitBackoff(ctx context.Context, retryAfterHeader string, attempt int) error {
-	delay := c.computeBackoffDelay(retryAfterHeader, attempt)
+func sleepBackoff(ctx context.Context, delay time.Duration) error {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 	select {

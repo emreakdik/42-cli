@@ -95,3 +95,44 @@ func TestFileCacheCorruptEntrySelfHeals(t *testing.T) {
 		t.Fatalf("expected corrupt file to be removed, stat err = %v", statErr)
 	}
 }
+
+func TestFileCacheStaleReadsAndPrune(t *testing.T) {
+	dir := t.TempDir()
+	fc := NewFileCache(dir)
+	current := time.Now()
+	fc.now = func() time.Time { return current }
+
+	want := samplePayload{Login: "eakdik", Level: 7}
+	if err := fc.Set("k", want, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	current = current.Add(time.Hour)
+
+	var got samplePayload
+	if hit, _ := fc.Get("k", &got); hit {
+		t.Fatal("expired entry must miss on Get")
+	}
+	if hit, _ := fc.GetStale("k", &got, 2*time.Hour); !hit || got != want {
+		t.Fatalf("expected stale hit, got hit=%v val=%+v", hit, got)
+	}
+	if hit, _ := fc.GetStale("k", &got, time.Minute); hit {
+		t.Fatal("entry older than maxStale must miss")
+	}
+
+	// A later process drops long-abandoned entries but keeps unrelated state files.
+	other := filepath.Join(dir, "update_check.json")
+	if err := os.WriteFile(other, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	later := NewFileCache(dir)
+	later.now = func() time.Time { return current.Add(40 * 24 * time.Hour) }
+	if err := later.Set("new", want, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fc.pathFor("k")); !os.IsNotExist(err) {
+		t.Errorf("abandoned entry should be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("unrelated file must survive pruning: %v", err)
+	}
+}

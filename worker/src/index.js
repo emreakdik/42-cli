@@ -1,7 +1,15 @@
 const FT_API_BASE = "https://api.intra.42.fr";
 const OAUTH_SCOPES = "public projects profile";
 const UPSTREAM_TIMEOUT_MS = 8000;
+// Must stay below the CLI's 10s edge timeout, or the CLI gives up before a slow answer arrives.
+const PROXY_TIMEOUT_MS = 9000;
 const REVALIDATE_LOCK_MS = 10000;
+const TOKEN_CHECK_TIMEOUT_MS = 3000;
+const TOKEN_CHECK_POLL_MS = 25;
+// How long a token is trusted after 42 confirmed it (never past its own expiry).
+const TOKEN_TRUST_MS = 5 * 60 * 1000;
+// Shorter when only a data request succeeded, because that does not tell us the expiry.
+const TOKEN_TRUST_UNKNOWN_EXPIRY_MS = 60 * 1000;
 
 // Strict allowlist of shared, non-personal GET endpoints eligible for Cloudflare edge caching.
 // Each route defines a fresh TTL and a stale-while-revalidate (swr) window in seconds.
@@ -18,6 +26,12 @@ const CACHEABLE_ROUTES = [
 // Stores only plain epoch timestamps (never I/O objects or Promises) to prevent duplicate
 // background SWR refreshes from firing simultaneously within the same Worker isolate.
 const revalidateTimestamps = new Map();
+
+// SHA-256 of a token -> epoch ms until which it is trusted. The token itself is never stored.
+const trustedTokens = new Map();
+// SHA-256 of a token -> { startedAt, status } of the check in progress. Plain data only: a Worker
+// request must not await a Promise that belongs to another request.
+const tokenChecks = new Map();
 
 export default {
   async fetch(request, env, ctx) {
@@ -232,6 +246,117 @@ function shouldStartRevalidate(key, nowMs) {
   return true;
 }
 
+async function hashToken(authHeader) {
+  const token = authHeader.slice("Bearer ".length).trim();
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return base64urlEncode(new Uint8Array(digest));
+}
+
+// Not on the route allowlist, so no request can read or overwrite these entries.
+function trustCacheKey(tokenHash) {
+  return new Request(`${FT_API_BASE}/__42-cli/trusted-token/${tokenHash}`, { method: "GET" });
+}
+
+function trustInMemory(tokenHash, until) {
+  if (trustedTokens.size > 1000) {
+    trustedTokens.clear();
+  }
+  trustedTokens.set(tokenHash, until);
+}
+
+// Kept in memory for speed and in the edge cache so that a new isolate does not ask 42 again.
+async function trustToken(cache, tokenHash, durationMs) {
+  const until = Date.now() + durationMs;
+  trustInMemory(tokenHash, until);
+  const maxAge = Math.floor(durationMs / 1000);
+  if (maxAge < 1) return;
+  try {
+    await cache.put(
+      trustCacheKey(tokenHash),
+      new Response(String(until), { headers: { "Cache-Control": `max-age=${maxAge}` } }),
+    );
+  } catch (err) {
+    console.error(JSON.stringify({ event: "token_trust_store_failed", err: String(err) }));
+  }
+}
+
+async function forgetToken(cache, tokenHash) {
+  trustedTokens.delete(tokenHash);
+  await cache.delete(trustCacheKey(tokenHash));
+}
+
+// isTokenTrusted never contacts 42.
+async function isTokenTrusted(cache, tokenHash) {
+  const now = Date.now();
+  if ((trustedTokens.get(tokenHash) || 0) > now) return true;
+  trustedTokens.delete(tokenHash);
+
+  const stored = await cache.match(trustCacheKey(tokenHash));
+  const until = stored ? Number(await stored.text()) : 0;
+  if (!(until > now)) return false;
+  trustInMemory(tokenHash, until);
+  return true;
+}
+
+// checkToken asks 42 about a token and returns 200 (valid), 401 (invalid or expired), 429, or 503
+// (42 could not tell). Parallel requests with the same token share one question to 42.
+async function checkToken(cache, tokenHash, authHeader) {
+  const running = tokenChecks.get(tokenHash);
+  if (running) {
+    // The time limit also covers a leader that was cancelled before it could report back.
+    while (!running.status && Date.now() - running.startedAt < TOKEN_CHECK_TIMEOUT_MS) {
+      await new Promise((resolve) => setTimeout(resolve, TOKEN_CHECK_POLL_MS));
+    }
+    if (!running.status && tokenChecks.get(tokenHash) === running) {
+      tokenChecks.delete(tokenHash);
+    }
+    return running.status || 503;
+  }
+
+  const check = { startedAt: Date.now(), status: 0 };
+  tokenChecks.set(tokenHash, check);
+  try {
+    check.status = await askTokenInfo(cache, tokenHash, authHeader);
+  } catch (err) {
+    console.error(JSON.stringify({ event: "token_check_failed", err: String(err) }));
+    check.status = 503;
+  } finally {
+    if (tokenChecks.get(tokenHash) === check) {
+      tokenChecks.delete(tokenHash);
+    }
+  }
+  return check.status;
+}
+
+async function askTokenInfo(cache, tokenHash, authHeader) {
+  const resp = await fetch(`${FT_API_BASE}/oauth/token/info`, {
+    method: "GET",
+    headers: {
+      Authorization: authHeader,
+      Accept: "application/json",
+      "User-Agent": "42-cli-broker/1.1",
+    },
+    signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS),
+  });
+  if (resp.status === 401 || resp.status === 429) return resp.status;
+  if (!resp.ok) return 503;
+
+  const { expires_in_seconds: secondsLeft } = await resp.json();
+  if (typeof secondsLeft !== "number") return 503;
+  if (secondsLeft <= 0) return 401;
+  await trustToken(cache, tokenHash, Math.min(secondsLeft * 1000, TOKEN_TRUST_MS));
+  return 200;
+}
+
+function cachedResponse(cached, status, route, startedAt, extra = {}) {
+  const resp = new Response(cached.body, cached);
+  resp.headers.set("X-Cache", status);
+  // "public" is meant for the edge cache only: anything in between would skip the token check.
+  resp.headers.set("Cache-Control", "private, no-store");
+  console.log(JSON.stringify({ event: "cache", status, route: route.name, ...extra, ms: Date.now() - startedAt }));
+  return resp;
+}
+
 async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route) {
   const upstreamResp = await fetch(upstreamURL, {
     method: "GET",
@@ -240,7 +365,7 @@ async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, r
       Accept: "application/json",
       "User-Agent": "42-cli-broker/1.1",
     },
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+    signal: AbortSignal.timeout(PROXY_TIMEOUT_MS),
   });
 
   if (!upstreamResp.ok) {
@@ -254,8 +379,15 @@ async function fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, r
     "Cache-Control": `public, max-age=${totalAge}`,
     "X-Cached-At": String(Date.now()),
   };
+  // The CLI plans parallel page downloads from the list size.
+  const total = upstreamResp.headers.get("X-Total");
+  if (total) headers["X-Total"] = total;
   await cache.put(cacheKey, new Response(bodyBytes, { status: 200, headers }));
   return { ok: true, status: 200, bodyBytes, headers };
+}
+
+async function trustedFallback(cache, cacheKey, tokenHash) {
+  return (await isTokenTrusted(cache, tokenHash)) ? cache.match(cacheKey) : undefined;
 }
 
 async function handleCachedProxy(request, url, ctx) {
@@ -280,24 +412,35 @@ async function handleCachedProxy(request, url, ctx) {
   const cacheKey = new Request(upstreamURL, { method: "GET" });
   const bypassCache = request.headers.get("X-No-Cache") === "1";
 
+  const tokenHash = await hashToken(authHeader);
+
   let cached = null;
+  let trusted = false;
   if (!bypassCache) {
-    cached = await cache.match(cacheKey);
+    [cached, trusted] = await Promise.all([cache.match(cacheKey), isTokenTrusted(cache, tokenHash)]);
   }
 
+  // On a miss 42 checks the token itself, so only cached data needs a check here.
   if (cached) {
+    if (!trusted) {
+      const status = await checkToken(cache, tokenHash, authHeader);
+      if (status !== 200) {
+        console.log(JSON.stringify({ event: "cache", status: "DENIED", route: route.name, upstream: status, ms: Date.now() - startedAt }));
+        const error = { 401: "unauthorized", 429: "rate_limited" }[status] || "token_check_unavailable";
+        return jsonResponse({ error }, status);
+      }
+    }
+
     const cachedAt = Number.parseInt(cached.headers.get("X-Cached-At") || "0", 10);
     const ageSec = cachedAt > 0 ? (Date.now() - cachedAt) / 1000 : 0;
 
     if (ageSec <= route.ttl) {
-      const hitResp = new Response(cached.body, cached);
-      hitResp.headers.set("X-Cache", "HIT");
-      console.log(JSON.stringify({ event: "cache", status: "HIT", route: route.name, ms: Date.now() - startedAt }));
-      return hitResp;
+      return cachedResponse(cached, "HIT", route, startedAt);
     }
 
-    // Within SWR window: return stale immediately and refresh once in background.
-    if (shouldStartRevalidate(upstreamURL, Date.now())) {
+    // Within SWR window: return stale immediately and refresh once in background. If this request
+    // already asked 42 about the token, the next one refreshes: one call must not cost two.
+    if (trusted && shouldStartRevalidate(upstreamURL, Date.now())) {
       ctx.waitUntil(
         fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route)
           .catch((err) => {
@@ -305,30 +448,30 @@ async function handleCachedProxy(request, url, ctx) {
           }),
       );
     }
-    const staleResp = new Response(cached.body, cached);
-    staleResp.headers.set("X-Cache", "STALE");
-    console.log(JSON.stringify({ event: "cache", status: "STALE", route: route.name, ms: Date.now() - startedAt }));
-    return staleResp;
+    return cachedResponse(cached, "STALE", route, startedAt);
   }
 
   // Cache miss (or explicit X-No-Cache): fetch upstream with timeout and stale-if-error fallback.
+  // The fallback is only for tokens that are already trusted; a failing 42 is not asked again.
   try {
     const res = await fetchAndStoreUpstream(cache, cacheKey, upstreamURL, authHeader, route);
     if (res.ok) {
-      const missResp = new Response(res.bodyBytes, { status: 200, headers: res.headers });
-      missResp.headers.set("X-Cache", "MISS");
-      console.log(JSON.stringify({ event: "cache", status: "MISS", route: route.name, ms: Date.now() - startedAt }));
-      return missResp;
+      // Keep a longer trust from an earlier token check.
+      if (!(await isTokenTrusted(cache, tokenHash))) {
+        await trustToken(cache, tokenHash, TOKEN_TRUST_UNKNOWN_EXPIRY_MS);
+      }
+      return cachedResponse(new Response(res.bodyBytes, { status: 200, headers: res.headers }), "MISS", route, startedAt);
+    }
+
+    if (res.status === 401) {
+      await forgetToken(cache, tokenHash);
     }
 
     // If upstream returned 429/5xx during a forced refresh, serve any cached copy if present.
     if (bypassCache && (res.status === 429 || res.status >= 500)) {
-      const fallback = await cache.match(cacheKey);
+      const fallback = await trustedFallback(cache, cacheKey, tokenHash);
       if (fallback) {
-        const fbResp = new Response(fallback.body, fallback);
-        fbResp.headers.set("X-Cache", "STALE-IF-ERROR");
-        console.log(JSON.stringify({ event: "cache", status: "STALE-IF-ERROR", route: route.name, upstream: res.status, ms: Date.now() - startedAt }));
-        return fbResp;
+        return cachedResponse(fallback, "STALE-IF-ERROR", route, startedAt, { upstream: res.status });
       }
     }
 
@@ -343,11 +486,9 @@ async function handleCachedProxy(request, url, ctx) {
     });
   } catch (err) {
     console.error(JSON.stringify({ event: "upstream_error", route: route.name, err: String(err) }));
-    const fallback = await cache.match(cacheKey);
+    const fallback = await trustedFallback(cache, cacheKey, tokenHash);
     if (fallback) {
-      const fbResp = new Response(fallback.body, fallback);
-      fbResp.headers.set("X-Cache", "STALE-IF-ERROR");
-      return fbResp;
+      return cachedResponse(fallback, "STALE-IF-ERROR", route, startedAt);
     }
     return jsonResponse({ error: "upstream_unavailable" }, 502);
   }

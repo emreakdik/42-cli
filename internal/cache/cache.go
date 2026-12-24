@@ -9,12 +9,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 // Cache defines a minimal key-value cache for serialized API payloads.
 type Cache interface {
 	Get(key string, dst any) (bool, error)
+	// GetStale is Get that also accepts entries expired by at most maxStale.
+	GetStale(key string, dst any, maxStale time.Duration) (bool, error)
 	Set(key string, value any, ttl time.Duration) error
 	Delete(key string) error
 	Clear() error
@@ -28,9 +31,13 @@ type envelope struct {
 
 // FileCache stores JSON-encoded cached responses under a directory on disk.
 type FileCache struct {
-	dir string
-	now func() time.Time
+	dir       string
+	now       func() time.Time
+	pruneOnce sync.Once
 }
+
+// maxEntryAge is how long an untouched entry stays on disk as a stale fallback.
+const maxEntryAge = 31 * 24 * time.Hour
 
 // NewFileCache creates a FileCache rooted at dir.
 func NewFileCache(dir string) *FileCache {
@@ -43,6 +50,11 @@ func NewFileCache(dir string) *FileCache {
 // Get loads a cached item into dst if present and unexpired.
 // Missing, expired, or corrupt entries return (false, nil).
 func (c *FileCache) Get(key string, dst any) (bool, error) {
+	return c.GetStale(key, dst, 0)
+}
+
+// GetStale loads a cached item into dst if it is unexpired or expired by at most maxStale.
+func (c *FileCache) GetStale(key string, dst any, maxStale time.Duration) (bool, error) {
 	path := c.pathFor(key)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -59,9 +71,8 @@ func (c *FileCache) Get(key string, dst any) (bool, error) {
 	}
 
 	if env.TTLSeconds > 0 {
-		expiresAt := env.StoredAt.Add(time.Duration(env.TTLSeconds) * time.Second)
+		expiresAt := env.StoredAt.Add(time.Duration(env.TTLSeconds)*time.Second + maxStale)
 		if c.now().After(expiresAt) {
-			_ = os.Remove(path)
 			return false, nil
 		}
 	}
@@ -81,6 +92,7 @@ func (c *FileCache) Set(key string, value any, ttl time.Duration) error {
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
 		return fmt.Errorf("create cache dir %s: %w", c.dir, err)
 	}
+	c.pruneOnce.Do(c.prune)
 
 	payload, err := json.Marshal(value)
 	if err != nil {
@@ -125,6 +137,23 @@ func (c *FileCache) Set(key string, value any, ttl time.Duration) error {
 	}
 	cleanup = false
 	return nil
+}
+
+// prune removes response entries nobody refreshed for maxEntryAge. Other files in the
+// directory (update check state, etc.) are left alone.
+func (c *FileCache) prune() {
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || len(entry.Name()) != sha256.Size*2+len(".json") {
+			continue
+		}
+		if info, err := entry.Info(); err == nil && c.now().Sub(info.ModTime()) > maxEntryAge {
+			_ = os.Remove(filepath.Join(c.dir, entry.Name()))
+		}
+	}
 }
 
 // Delete removes a single cached key if it exists.

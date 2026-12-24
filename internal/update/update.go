@@ -24,12 +24,13 @@ import (
 )
 
 const (
-	defaultAPIBase   = "https://api.github.com"
-	defaultRepo      = "emreakdik/42-cli"
-	checkInterval    = 12 * time.Hour
-	maxArchiveBytes  = 64 << 20 // 64 MB safety cap
-	maxChecksumBytes = 1 << 20  // 1 MB safety cap
-	cacheFileName    = "update_check.json"
+	defaultAPIBase      = "https://api.github.com"
+	defaultRepo         = "emreakdik/42-cli"
+	checkInterval       = 12 * time.Hour
+	failedCheckInterval = time.Hour // wait after a failed passive check
+	maxArchiveBytes     = 64 << 20  // 64 MB safety cap
+	maxChecksumBytes    = 1 << 20   // 1 MB safety cap
+	cacheFileName       = "update_check.json"
 )
 
 // Release describes a GitHub release returned by /repos/:owner/:repo/releases/latest.
@@ -52,6 +53,7 @@ type CheckState struct {
 	ReleaseURL    string    `json:"release_url"`
 	DeclinedTag   string    `json:"declined_tag,omitempty"`
 	DeclinedAt    time.Time `json:"declined_at,omitempty"`
+	FailedAt      time.Time `json:"failed_at,omitempty"` // last passive check that got no answer
 }
 
 // CheckResult summarizes an update check.
@@ -164,6 +166,7 @@ func (u *Updater) CheckLatest(ctx context.Context, currentVersion string) (*Chec
 		st = &CheckState{}
 	}
 	st.CheckedAt = u.now()
+	st.FailedAt = time.Time{}
 	st.LatestVersion = rel.TagName
 	st.ReleaseURL = rel.HTMLURL
 	_ = u.SaveState(st)
@@ -202,10 +205,24 @@ func (u *Updater) CheckPassive(ctx context.Context, currentVersion string) *Chec
 		}
 	}
 
+	if st != nil && now.Sub(st.FailedAt) < failedCheckInterval {
+		return nil // offline or blocked: do not hold up every command
+	}
+
 	shortCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	res, err := u.CheckLatest(shortCtx, currentVersion)
-	if err != nil || res == nil || !res.UpdateAvail {
+	if err != nil {
+		if ctx.Err() == nil { // not canceled by the user
+			if st == nil {
+				st = &CheckState{}
+			}
+			st.FailedAt = now
+			_ = u.SaveState(st)
+		}
+		return nil
+	}
+	if !res.UpdateAvail {
 		return nil
 	}
 	if st != nil && st.DeclinedTag == res.LatestVersion && now.Sub(st.DeclinedAt) < checkInterval {
@@ -276,6 +293,7 @@ func (u *Updater) Apply(ctx context.Context, rel *Release, execPath string) erro
 		st = &CheckState{}
 	}
 	st.CheckedAt = u.now()
+	st.FailedAt = time.Time{}
 	st.LatestVersion = rel.TagName
 	st.ReleaseURL = rel.HTMLURL
 	st.DeclinedTag = ""

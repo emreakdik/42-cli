@@ -15,6 +15,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/config"
 	"github.com/emreakdik/42-cli/internal/i18n"
 )
@@ -164,6 +165,7 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	if err := store.SaveToken(tok); err != nil {
 		return fmt.Errorf("save token: %w", err)
 	}
+	forgetCachedUser(store)
 
 	// Single confirmation request to verify identity after login.
 	verifyCtx, verifyCancel := context.WithTimeout(parentCtx, 15*time.Second)
@@ -261,6 +263,19 @@ func runAuthStatus(ctx context.Context, verify bool, out io.Writer) error {
 	return nil
 }
 
+// forgetCachedUser removes locally cached data of the previously signed-in user.
+func forgetCachedUser(store *config.Store) {
+	dir, err := config.DefaultCacheDir()
+	if err != nil {
+		return
+	}
+	apiOpts := []api.Option{api.WithCache(cache.NewFileCache(dir)), api.WithIdentityScope(store.ConfigPath())}
+	if cfg, err := store.LoadConfig(); err == nil {
+		apiOpts = append(apiOpts, api.WithBaseURL(cfg.APIBaseURL))
+	}
+	api.NewClient(apiOpts...).ForgetUser()
+}
+
 func newAuthLogoutCmd() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
@@ -271,6 +286,7 @@ func newAuthLogoutCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			forgetCachedUser(store) // needs the config, which --all removes below
 			if err := store.DeleteToken(); err != nil {
 				return err
 			}

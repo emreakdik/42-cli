@@ -29,10 +29,10 @@ const (
 // clusterDataFetcher abstracts the API calls needed by the interactive cluster TUI.
 type clusterDataFetcher interface {
 	GetCampusActiveLocations(ctx context.Context, campusID int) ([]api.Location, error)
+	GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error)
 	InvalidateCampusLocationsCache(campusID int)
 	GetUser(ctx context.Context, loginOrID string) (*api.User, error)
-	GetUserCoalitions(ctx context.Context, userID int) ([]api.Coalition, error)
-	GetUserLocationStats(ctx context.Context, userID int) (map[string]string, error)
+	profileExtrasFetcher
 }
 
 type clusterDetailData struct {
@@ -44,9 +44,14 @@ type clusterDetailData struct {
 }
 
 type clusterRefreshMsg struct {
-	grids []clusterGrid
-	err   error
-	at    time.Time
+	locations []api.Location
+	err       error
+	at        time.Time
+}
+
+// clusterHostsMsg delivers the recent host list that fills in empty desks.
+type clusterHostsMsg struct {
+	hosts []string
 }
 
 type clusterDetailMsg struct {
@@ -65,7 +70,10 @@ type clusterTUIModel struct {
 	findLogin  string
 
 	grids       []clusterGrid
+	locations   []api.Location
 	knownHosts  []string
+	fetchHosts  bool   // load the recent host list in the background on start
+	wantCluster string // requested cluster not found yet; retried once hosts arrive
 	clusterIdx  int
 	rowCursor   int
 	seatCursor  int
@@ -150,6 +158,7 @@ func (m *clusterTUIModel) focusInitialSeat(clusterFilter string) {
 		}
 		if !found {
 			m.statusNote = fmt.Sprintf("Cluster %q not found.", clusterFilter)
+			m.wantCluster = clusterFilter
 		}
 		m.focusFirstOccupiedInCurrent()
 		return
@@ -193,7 +202,46 @@ func (m clusterTUIModel) activeLayout() gridLayout {
 }
 
 func (m clusterTUIModel) Init() tea.Cmd {
-	return nil
+	if !m.fetchHosts || m.fetcher == nil {
+		return nil
+	}
+	return m.hostsCmd()
+}
+
+func (m clusterTUIModel) hostsCmd() tea.Cmd {
+	fetcher := m.fetcher
+	campusID := m.campusID
+	parentCtx := m.ctx
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
+		defer cancel()
+		hosts, _ := fetcher.GetCampusKnownHosts(ctx, campusID)
+		return clusterHostsMsg{hosts: hosts}
+	}
+}
+
+// rebuildGrids redraws the grids from the current locations and hosts, keeping the cursor on
+// the same desk even when rows are added before it.
+func (m *clusterTUIModel) rebuildGrids() {
+	name := ""
+	if m.clusterIdx >= 0 && m.clusterIdx < len(m.grids) {
+		name = m.grids[m.clusterIdx].Name
+	}
+	desk, hadDesk := m.selectedSeat()
+
+	m.grids = buildClusterGridsWithHosts(m.locations, m.knownHosts)
+	for i, g := range m.grids {
+		if name == "" || !strings.EqualFold(g.Name, name) {
+			continue
+		}
+		m.clusterIdx = i
+		if hadDesk && desk.Row > 0 {
+			m.rowCursor = desk.Row - g.MinRow
+		}
+		break
+	}
+	m.clampCursors()
+	m.ensureVisible()
 }
 
 func (m clusterTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -214,29 +262,34 @@ func (m clusterTUIModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusNote = "Refresh failed: " + cleanAPIMessage(msg.err.Error())
 			return m, nil
 		}
-		prevClusterName := ""
-		if m.clusterIdx >= 0 && m.clusterIdx < len(m.grids) {
-			prevClusterName = m.grids[m.clusterIdx].Name
-		}
-		m.grids = msg.grids
+		m.locations = msg.locations
+		m.rebuildGrids()
 		m.lastUpdated = msg.at
 		m.statusNote = fmt.Sprintf("Refreshed at %s.", msg.at.Format("15:04:05"))
 
 		if len(m.grids) == 0 {
-			m.clusterIdx, m.rowCursor, m.seatCursor = 0, 0, 0
 			m.rowOffset, m.seatOffset = 0, 0
+		}
+		return m, nil
+
+	case clusterHostsMsg:
+		if len(msg.hosts) == 0 {
 			return m, nil
 		}
-		if prevClusterName != "" {
+		m.knownHosts = msg.hosts
+		m.rebuildGrids()
+		if m.wantCluster != "" {
 			for i, g := range m.grids {
-				if strings.EqualFold(g.Name, prevClusterName) {
+				if strings.EqualFold(g.Name, m.wantCluster) {
 					m.clusterIdx = i
+					m.statusNote = ""
+					m.focusFirstOccupiedInCurrent()
+					m.ensureVisible()
 					break
 				}
 			}
+			m.wantCluster = ""
 		}
-		m.clampCursors()
-		m.ensureVisible()
 		return m, nil
 
 	case clusterDetailMsg:
@@ -311,6 +364,7 @@ func (m *clusterTUIModel) openStudentInBrowser(login string) {
 
 func (m clusterTUIModel) handleGridKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	m.statusNote = ""
+	m.wantCluster = "" // the user is navigating; do not move the view later
 
 	switch msg.Type {
 	case tea.KeyCtrlC, tea.KeyEsc:
@@ -558,7 +612,6 @@ func (m clusterTUIModel) openSelectedDetail() (tea.Model, tea.Cmd) {
 func (m clusterTUIModel) refreshCmd() tea.Cmd {
 	fetcher := m.fetcher
 	campusID := m.campusID
-	knownHosts := m.knownHosts
 	parentCtx := m.ctx
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
@@ -569,8 +622,8 @@ func (m clusterTUIModel) refreshCmd() tea.Cmd {
 			return clusterRefreshMsg{err: err}
 		}
 		return clusterRefreshMsg{
-			grids: buildClusterGridsWithHosts(locs, knownHosts),
-			at:    time.Now(),
+			locations: locs,
+			at:        time.Now(),
 		}
 	}
 }
@@ -585,8 +638,7 @@ func (m clusterTUIModel) fetchDetailCmd(login, host string, beginAt time.Time) t
 		if err != nil {
 			return clusterDetailMsg{login: login, err: err}
 		}
-		coalitions, _ := fetcher.GetUserCoalitions(ctx, user.ID)
-		locStats, _ := fetcher.GetUserLocationStats(ctx, user.ID)
+		coalitions, locStats, _ := fetchProfileExtras(ctx, fetcher, user.ID, coalitionWait)
 		return clusterDetailMsg{
 			login: login,
 			data: &clusterDetailData{
@@ -865,8 +917,9 @@ func runClusterTUI(
 	client *api.Client,
 	campusID int,
 	campusName, myLogin, findLogin, clusterFilter string,
-	grids []clusterGrid,
+	locations []api.Location,
 	knownHosts []string,
+	hostsFresh bool,
 	out io.Writer,
 ) error {
 	width := clusterDefaultWidth
@@ -882,8 +935,11 @@ func runClusterTUI(
 	}
 
 	defer pauseGlobalSpinner()()
+	grids := buildClusterGridsWithHosts(locations, knownHosts)
 	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now())
+	model.locations = locations
 	model.knownHosts = knownHosts
+	model.fetchHosts = !hostsFresh
 	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
 	return err
 }

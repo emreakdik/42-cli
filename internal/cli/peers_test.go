@@ -165,6 +165,8 @@ func (f *fakePeerDetailFetcher) GetUserCoalitions(_ context.Context, _ int) ([]a
 	return []api.Coalition{{ID: 1, Name: "Ignatus", Color: "#00BABC"}}, nil
 }
 
+func (f *fakePeerDetailFetcher) CachedUserCoalitions(int) []api.Coalition { return nil }
+
 func (f *fakePeerDetailFetcher) GetUserLocationStats(_ context.Context, _ int) (map[string]string, error) {
 	return map[string]string{"2026-12-16": "04:00:00"}, nil
 }
