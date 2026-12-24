@@ -167,3 +167,50 @@ func TestUpdaterCheckPassiveCacheAndApply(t *testing.T) {
 		t.Fatalf("replaced binary content mismatch: got %q", string(gotBin))
 	}
 }
+
+func TestCheckPassiveWaitsAfterFailure(t *testing.T) {
+	var hits atomic.Int32
+	var up atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if !up.Load() {
+			http.Error(w, "rate limited", http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(Release{TagName: "v0.2.0"})
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 16, 20, 0, 0, 0, time.UTC)
+	u := &Updater{APIBase: srv.URL, Repo: "emreakdik/42-cli", CacheDir: t.TempDir(), HTTPClient: srv.Client(), Now: func() time.Time { return now }}
+	check := func() *CheckResult { return u.CheckPassive(context.Background(), "v0.1.2") }
+
+	// A canceled command says nothing about GitHub.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if u.CheckPassive(canceled, "v0.1.2"); u.LoadState() != nil {
+		t.Error("a canceled check must not be recorded as a failure")
+	}
+
+	check()
+	now = now.Add(59 * time.Minute)
+	if check(); hits.Load() != 1 {
+		t.Fatalf("expected no new check within an hour of a failure, got %d", hits.Load())
+	}
+
+	// An explicit 'intra update' ignores the wait and clears it.
+	up.Store(true)
+	if _, err := u.CheckLatest(context.Background(), "v0.1.2"); err != nil || !u.LoadState().FailedAt.IsZero() {
+		t.Fatalf("explicit check: err=%v state=%+v", err, u.LoadState())
+	}
+
+	// A failure later on keeps what is known and is retried after the hour.
+	now = now.Add(13 * time.Hour)
+	up.Store(false)
+	check()
+	now = now.Add(61 * time.Minute)
+	up.Store(true)
+	before := hits.Load()
+	if res := check(); res == nil || res.LatestVersion != "v0.2.0" || hits.Load() != before+1 {
+		t.Errorf("expected a fresh check after an hour, got %+v hits=%d", res, hits.Load()-before)
+	}
+}
