@@ -349,6 +349,7 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		api.WithCache(apiCache),
 		api.WithNoCache(opts != nil && opts.noCache),
 		api.WithTokenProvider(provider),
+		api.WithIdentityScope(store.ConfigPath()),
 	}
 	if cfg.IsBrokerMode() {
 		if brokerURL := cfg.EffectiveBrokerURL(); brokerURL != "" {

@@ -240,7 +240,7 @@ func newProjectOpenCmd(opts *rootOptions) *cobra.Command {
 					return err
 				}
 			}
-			res, err := resolveProject(ctx, client, me, query)
+			res, err := lookupProject(ctx, client, me, query)
 			if err != nil {
 				return err
 			}
@@ -268,9 +268,9 @@ func runProjectList(parentCtx context.Context, opts *rootOptions, statusFilter s
 		return err
 	}
 
-	projects, err := client.GetUserProjectsUsers(ctx, me.ID)
+	projects, err := ownProjects(ctx, client, me)
 	if err != nil {
-		projects = me.ProjectsUsers
+		return err
 	}
 
 	primaryID := primaryCursusID(me)
@@ -355,22 +355,17 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 	}
 
 	var all []api.Project
-	var full []api.ProjectUser
+	var enrolled []api.ProjectUser
 	var quests []api.QuestUser
 	var err error
 	inParallel(
-		func() { full, _ = client.GetUserProjectsUsers(ctx, me.ID) },
+		func() { enrolled, _ = ownProjects(ctx, client, me) },
 		func() { quests, _ = client.GetUserQuestsUsers(ctx, me.ID) },
 		func() { all, err = client.GetCursusProjects(ctx, cursusID) },
 	)
 	if err != nil {
 		return nil, err
 	}
-	enrolled := me.ProjectsUsers
-	if len(full) > 0 {
-		enrolled = full
-	}
-
 	campusID := 0
 	campusName := ""
 	if len(me.Campus) > 0 {
@@ -432,7 +427,7 @@ func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, 
 		}
 	}
 
-	res, err := resolveProject(ctx, client, me, query)
+	res, err := lookupProject(ctx, client, me, query)
 	if err != nil {
 		return err
 	}
@@ -500,7 +495,7 @@ func runProjectClone(parentCtx context.Context, opts *rootOptions, query, target
 		}
 	}
 
-	res, err := resolveProject(ctx, client, me, query)
+	res, err := lookupProject(ctx, client, me, query)
 	if err != nil {
 		return err
 	}
@@ -896,7 +891,7 @@ func runProjectSubject(parentCtx context.Context, opts *rootOptions, query, lang
 		}
 	}
 
-	res, err := resolveProject(ctx, client, me, query)
+	res, err := lookupProject(ctx, client, me, query)
 	if err != nil {
 		return err
 	}
@@ -977,6 +972,44 @@ type resolvedProject struct {
 	ProjectUser *api.ProjectUser
 }
 
+// findEnrolledProject looks a project up by ID, slug or name among the user's own projects.
+func findEnrolledProject(enrolled []api.ProjectUser, query string, primaryID int) *resolvedProject {
+	var pu *api.ProjectUser
+	if id, err := strconv.Atoi(query); err == nil && id > 0 {
+		for i := range enrolled {
+			if enrolled[i].Project.ID == id {
+				pu = &enrolled[i]
+				break
+			}
+		}
+	} else {
+		pu = matchProjectUser(enrolled, query, primaryID)
+	}
+	if pu == nil {
+		return nil
+	}
+	return &resolvedProject{ID: pu.Project.ID, Slug: pu.Project.Slug, Name: pu.Project.Name, ProjectUser: pu}
+}
+
+// lookupProject is resolveProject for commands that only read: /v2/me already lists the user's
+// projects, so a match there saves a request.
+func lookupProject(ctx context.Context, client *api.Client, me *api.User, query string) (*resolvedProject, error) {
+	if q := strings.TrimSpace(query); q != "" {
+		if res := findEnrolledProject(me.ProjectsUsers, q, primaryCursusID(me)); res != nil {
+			return res, nil
+		}
+	}
+	return resolveProject(ctx, client, me, query)
+}
+
+// ownProjects returns the user's projects, from /v2/me when it lists them.
+func ownProjects(ctx context.Context, client *api.Client, me *api.User) ([]api.ProjectUser, error) {
+	if len(me.ProjectsUsers) > 0 {
+		return me.ProjectsUsers, nil
+	}
+	return client.GetUserProjectsUsers(ctx, me.ID)
+}
+
 func resolveProject(ctx context.Context, client *api.Client, me *api.User, query string) (*resolvedProject, error) {
 	q := strings.TrimSpace(query)
 	if q == "" {
@@ -991,18 +1024,11 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 		enrolled = full
 	}
 	primaryID := primaryCursusID(me)
+	if res := findEnrolledProject(enrolled, q, primaryID); res != nil {
+		return res, nil
+	}
 
 	if id, err := strconv.Atoi(q); err == nil && id > 0 {
-		for i := range enrolled {
-			if enrolled[i].Project.ID == id {
-				return &resolvedProject{
-					ID:          id,
-					Slug:        enrolled[i].Project.Slug,
-					Name:        enrolled[i].Project.Name,
-					ProjectUser: &enrolled[i],
-				}, nil
-			}
-		}
 		proj, err := client.GetProject(ctx, q)
 		if err != nil {
 			if isTransientOrAuthError(err) {
@@ -1015,15 +1041,6 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 			}
 		}
 		return &resolvedProject{ID: proj.ID, Slug: proj.Slug, Name: proj.Name}, nil
-	}
-
-	if pu := matchProjectUser(enrolled, q, primaryID); pu != nil {
-		return &resolvedProject{
-			ID:          pu.Project.ID,
-			Slug:        pu.Project.Slug,
-			Name:        pu.Project.Name,
-			ProjectUser: pu,
-		}, nil
 	}
 
 	campusID := 0

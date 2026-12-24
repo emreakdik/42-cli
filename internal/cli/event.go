@@ -135,7 +135,7 @@ func runEventList(parentCtx context.Context, opts *rootOptions, mine, showAll bo
 	if err != nil {
 		return err
 	}
-	me, err := client.GetMe(ctx)
+	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
 	}
@@ -169,7 +169,7 @@ func runEventInfo(parentCtx context.Context, opts *rootOptions, query string, ou
 	if err != nil {
 		return err
 	}
-	me, err := client.GetMe(ctx)
+	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
 	}

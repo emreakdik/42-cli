@@ -39,7 +39,7 @@ func newSlotCmd(opts *rootOptions) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				me, err := client.GetMe(ctx)
+				me, err := client.GetIdentity(ctx)
 				if err != nil {
 					return err
 				}
@@ -222,7 +222,7 @@ func runSlotAvailable(parentCtx context.Context, opts *rootOptions, query string
 		}
 	}
 
-	res, err := resolveProject(ctx, client, me, query)
+	res, err := lookupProject(ctx, client, me, query)
 	if err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ func runSlotOpen(parentCtx context.Context, opts *rootOptions, args []string, fr
 			if err != nil {
 				return err
 			}
-			me, err := client.GetMe(ctx)
+			me, err := client.GetIdentity(ctx)
 			if err != nil {
 				return err
 			}
@@ -282,7 +282,7 @@ func runSlotOpen(parentCtx context.Context, opts *rootOptions, args []string, fr
 	if err != nil {
 		return err
 	}
-	me, err := client.GetMe(ctx)
+	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
 	}
@@ -341,7 +341,7 @@ func runSlotClose(parentCtx context.Context, opts *rootOptions, args []string, s
 		if err != nil {
 			return err
 		}
-		me, err := client.GetMe(ctx)
+		me, err := client.GetIdentity(ctx)
 		if err != nil {
 			return err
 		}

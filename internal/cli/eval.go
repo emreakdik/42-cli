@@ -90,7 +90,7 @@ func runEvalList(parentCtx context.Context, opts *rootOptions, history bool, lim
 	var evals []api.ScaleTeam
 	var meErr, evalErr error
 	inParallel(
-		func() { me, meErr = client.GetMe(ctx) },
+		func() { me, meErr = client.GetIdentity(ctx) },
 		func() {
 			if history {
 				evals, evalErr = client.GetMyPastEvaluations(ctx, limit)
@@ -128,7 +128,7 @@ func runEvalClone(parentCtx context.Context, opts *rootOptions, query, targetDir
 	var evals []api.ScaleTeam
 	var meErr, evalErr error
 	inParallel(
-		func() { me, meErr = client.GetMe(ctx) },
+		func() { me, meErr = client.GetIdentity(ctx) },
 		func() { evals, evalErr = client.GetMyUpcomingEvaluations(ctx) },
 	)
 	if err := cmp.Or(meErr, evalErr); err != nil {

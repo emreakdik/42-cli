@@ -34,6 +34,7 @@ const (
 	maxResponseBytes      = 32 << 20 // 32 MB safety cap for large paginated lists
 
 	ttlProfile         = 2 * time.Minute
+	ttlIdentity        = 24 * time.Hour
 	ttlCoalitions      = 10 * time.Minute
 	ttlLocationStats   = 5 * time.Minute
 	ttlEvaluations     = 1 * time.Minute
@@ -100,6 +101,7 @@ type Client struct {
 	noCache        bool
 	tokenProvider  TokenProvider
 	maxRetries     int
+	identityScope  string
 	attemptTimeout time.Duration
 	baseBackoff    time.Duration
 	observer       RequestObserver
@@ -153,6 +155,14 @@ func WithNoCache(noCache bool) Option {
 func WithTokenProvider(tp TokenProvider) Option {
 	return func(c *Client) {
 		c.tokenProvider = tp
+	}
+}
+
+// WithIdentityScope separates the cached identity of different sign-ins sharing one cache,
+// for example by config file path.
+func WithIdentityScope(scope string) Option {
+	return func(c *Client) {
+		c.identityScope = scope
 	}
 }
 
@@ -232,7 +242,41 @@ func (c *Client) GetMe(ctx context.Context) (*User, error) {
 	if err := c.getJSON(ctx, "/v2/me", ttlProfile, &user); err != nil {
 		return nil, fmt.Errorf("get /v2/me: %w", err)
 	}
+	if c.cache != nil && user.ID > 0 {
+		_ = c.cache.Set(c.identityCacheKey(), User{
+			ID: user.ID, Login: user.Login, Campus: user.Campus, CursusUsers: user.CursusUsers,
+		}, ttlIdentity)
+	}
 	return &user, nil
+}
+
+// GetIdentity returns the signed-in student's ID, login, campus and cursus, which rarely change
+// and are therefore reused for a day. Every other field may be empty; use GetMe for those.
+func (c *Client) GetIdentity(ctx context.Context) (*User, error) {
+	if c.cache != nil && !c.noCache {
+		var user User
+		if hit, err := c.cache.Get(c.identityCacheKey(), &user); err == nil && hit && user.ID > 0 && len(user.Campus) > 0 {
+			return &user, nil
+		}
+	}
+	return c.GetMe(ctx)
+}
+
+// ForgetUser drops cached data that belongs to whoever is signed in. Call it on login and logout.
+func (c *Client) ForgetUser() {
+	if c.cache == nil {
+		return
+	}
+	_ = c.cache.Delete(c.identityCacheKey())
+	c.InvalidateCache(
+		"/v2/me",
+		"/v2/me/scale_teams?filter[future]=true&sort=begin_at",
+		"/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100",
+	)
+}
+
+func (c *Client) identityCacheKey() string {
+	return "IDENTITY:" + c.baseURL + ":" + c.identityScope
 }
 
 // GetUser fetches a 42 user by login or numeric ID via GET /v2/users/:id.
@@ -629,7 +673,7 @@ func (c *Client) GetProject(ctx context.Context, idOrSlug string) (*Project, err
 	}
 	var project Project
 	path := "/v2/projects/" + url.PathEscape(idOrSlug)
-	if err := c.getJSON(ctx, path, ttlProject, &project); err != nil {
+	if err := c.getJSON(ctx, path, ttlCatalog, &project); err != nil {
 		return nil, fmt.Errorf("get project %q: %w", idOrSlug, err)
 	}
 	return &project, nil
@@ -642,7 +686,19 @@ func (c *Client) GetProjectAttachments(ctx context.Context, projectID int) ([]At
 	}
 	var atts []Attachment
 	path := fmt.Sprintf("/v2/projects/%d/attachments", projectID)
+	// 42 forbids this endpoint to most students; remember that instead of asking every time.
+	forbiddenKey := "FORBIDDEN:" + c.baseURL + path
+	if c.cache != nil && !c.noCache {
+		var forbidden bool
+		if hit, err := c.cache.Get(forbiddenKey, &forbidden); err == nil && hit && forbidden {
+			return nil, fmt.Errorf("get attachments for project %d: %w", projectID, &APIError{StatusCode: http.StatusForbidden})
+		}
+	}
 	if err := c.getJSON(ctx, path, ttlProject, &atts); err != nil {
+		var apiErr *APIError
+		if c.cache != nil && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+			_ = c.cache.Set(forbiddenKey, true, ttlProject)
+		}
 		return nil, fmt.Errorf("get attachments for project %d: %w", projectID, err)
 	}
 	return atts, nil

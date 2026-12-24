@@ -226,7 +226,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	me, err := client.GetMe(ctx)
+	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
 	}
