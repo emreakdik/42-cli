@@ -87,14 +87,17 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 		return err
 	}
 
-	coalitions, _ := client.GetUserCoalitions(ctx, user.ID)
-	locStats, _ := client.GetUserLocationStats(ctx, user.ID)
-
 	var evals []api.ScaleTeam
 	showEvals := login == ""
+	var extra []func()
 	if showEvals {
-		evals, _ = client.GetMyUpcomingEvaluations(ctx)
+		extra = append(extra, func() { evals, _ = client.GetMyUpcomingEvaluations(ctx) })
 	}
+	maxWait := coalitionWait
+	if opts != nil && opts.jsonOut {
+		maxWait = 0 // scripts need complete data
+	}
+	coalitions, locStats, skipped := fetchProfileExtras(ctx, client, user.ID, maxWait, extra...)
 
 	if opts != nil && opts.jsonOut {
 		payload := struct {
@@ -115,6 +118,9 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 
 	width := detectTerminalWidth(out)
 	fmt.Fprintln(out, renderProfileCard(user, coalitions, locStats, evals, showEvals, width, time.Now()))
+	if skipped {
+		fmt.Fprintln(out, i18n.T("me.coalition_skipped"))
+	}
 	return nil
 }
 

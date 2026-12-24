@@ -27,8 +27,7 @@ const (
 // peerDetailFetcher abstracts the API calls needed to inspect a candidate's profile card.
 type peerDetailFetcher interface {
 	GetUser(ctx context.Context, loginOrID string) (*api.User, error)
-	GetUserCoalitions(ctx context.Context, userID int) ([]api.Coalition, error)
-	GetUserLocationStats(ctx context.Context, userID int) (map[string]string, error)
+	profileExtrasFetcher
 }
 
 type peerDetailData struct {
@@ -325,8 +324,7 @@ func (m peersTUIModel) fetchDetailCmd(login string) tea.Cmd {
 		if err != nil {
 			return peerDetailMsg{login: login, err: err}
 		}
-		coals, _ := fetcher.GetUserCoalitions(ctx, user.ID)
-		stats, _ := fetcher.GetUserLocationStats(ctx, user.ID)
+		coals, stats, _ := fetchProfileExtras(ctx, fetcher, user.ID, coalitionWait)
 		return peerDetailMsg{
 			login: login,
 			data: &peerDetailData{

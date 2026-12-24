@@ -212,6 +212,7 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 
 type storedTokenProvider struct {
 	mu         sync.Mutex
+	renewedAt  time.Time // last forced refresh, shared by parallel requests that got a 401
 	store      *config.Store
 	cfg        *config.Config
 	authClient *auth.Client
@@ -282,6 +283,9 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 			Cause:   err,
 		}
 	}
+	if tok.AccessToken != "" && time.Since(p.renewedAt) < 30*time.Second {
+		return tok.AccessToken, nil // another request just renewed it
+	}
 	if tok.RefreshToken == "" {
 		return "", &UserError{
 			Message: "Your 42 Intra session has expired and cannot be refreshed automatically.",
@@ -308,6 +312,7 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 	if err := p.store.SaveToken(refreshed); err != nil {
 		return "", fmt.Errorf("persist refreshed token: %w", err)
 	}
+	p.renewedAt = time.Now()
 	return refreshed.AccessToken, nil
 }
 

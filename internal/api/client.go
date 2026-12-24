@@ -281,6 +281,16 @@ func (c *Client) GetUserCoalitions(ctx context.Context, userID int) ([]Coalition
 	return coalitions, nil
 }
 
+// CachedUserCoalitions returns the locally cached coalitions without any request, even when expired.
+func (c *Client) CachedUserCoalitions(userID int) []Coalition {
+	var coalitions []Coalition
+	if c.cache != nil {
+		key := fmt.Sprintf("GET:%s/v2/users/%d/coalitions", c.baseURL, userID)
+		_, _ = c.cache.GetStale(key, &coalitions, maxStaleCatalog)
+	}
+	return coalitions
+}
+
 // GetUserLocationStats fetches daily campus logtime durations via GET /v2/users/:id/locations_stats.
 func (c *Client) GetUserLocationStats(ctx context.Context, userID int) (map[string]string, error) {
 	if userID <= 0 {

@@ -317,6 +317,8 @@ func (f *fakeClusterFetcher) GetUserCoalitions(_ context.Context, _ int) ([]api.
 	return f.coalitions, nil
 }
 
+func (f *fakeClusterFetcher) CachedUserCoalitions(int) []api.Coalition { return nil }
+
 func (f *fakeClusterFetcher) GetUserLocationStats(_ context.Context, _ int) (map[string]string, error) {
 	return f.locStats, nil
 }

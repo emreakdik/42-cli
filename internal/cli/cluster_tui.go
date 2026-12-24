@@ -32,8 +32,7 @@ type clusterDataFetcher interface {
 	GetCampusKnownHosts(ctx context.Context, campusID int) ([]string, error)
 	InvalidateCampusLocationsCache(campusID int)
 	GetUser(ctx context.Context, loginOrID string) (*api.User, error)
-	GetUserCoalitions(ctx context.Context, userID int) ([]api.Coalition, error)
-	GetUserLocationStats(ctx context.Context, userID int) (map[string]string, error)
+	profileExtrasFetcher
 }
 
 type clusterDetailData struct {
@@ -639,8 +638,7 @@ func (m clusterTUIModel) fetchDetailCmd(login, host string, beginAt time.Time) t
 		if err != nil {
 			return clusterDetailMsg{login: login, err: err}
 		}
-		coalitions, _ := fetcher.GetUserCoalitions(ctx, user.ID)
-		locStats, _ := fetcher.GetUserLocationStats(ctx, user.ID)
+		coalitions, locStats, _ := fetchProfileExtras(ctx, fetcher, user.ID, coalitionWait)
 		return clusterDetailMsg{
 			login: login,
 			data: &clusterDetailData{

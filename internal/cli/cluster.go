@@ -235,12 +235,30 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	locations, err := client.GetCampusActiveLocations(ctx, campusID)
+	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
+	jsonOut := opts != nil && opts.jsonOut
+	knownHosts, fresh := client.CachedCampusKnownHosts(campusID)
+
+	var locations []api.Location
+	inParallel(
+		func() { locations, err = client.GetCampusActiveLocations(ctx, campusID) },
+		func() {
+			if !staticMode || jsonOut || fresh {
+				return
+			}
+			// The host list only adds empty desks, so it must not hold the map back for long.
+			hostCtx, cancelHosts := context.WithTimeout(ctx, plainHostsWait)
+			defer cancelHosts()
+			if hosts, hErr := client.GetCampusKnownHosts(hostCtx, campusID); hErr == nil {
+				knownHosts = hosts
+			}
+		},
+	)
 	if err != nil {
 		return err
 	}
 
-	if opts != nil && opts.jsonOut {
+	if jsonOut {
 		payload := struct {
 			CampusID    int            `json:"campus_id"`
 			CampusName  string         `json:"campus_name"`
@@ -255,7 +273,6 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return writeJSON(out, payload)
 	}
 
-	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
 	findLogin := ""
 	clusterFilter := ""
 	if flags != nil {
@@ -263,16 +280,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		clusterFilter = strings.TrimSpace(flags.clusterName)
 	}
 
-	knownHosts, fresh := client.CachedCampusKnownHosts(campusID)
 	if staticMode {
-		if !fresh {
-			// The host list only adds empty desks, so it must not hold the map back for long.
-			hostCtx, cancelHosts := context.WithTimeout(ctx, plainHostsWait)
-			if hosts, hErr := client.GetCampusKnownHosts(hostCtx, campusID); hErr == nil {
-				knownHosts = hosts
-			}
-			cancelHosts()
-		}
 		grids := buildClusterGridsWithHosts(locations, knownHosts)
 		width := detectClusterTerminalWidth(out)
 		fmt.Fprintln(out, renderStaticClusters(grids, campusName, me.Login, findLogin, clusterFilter, width, time.Now()))

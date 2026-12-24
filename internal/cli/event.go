@@ -114,6 +114,19 @@ func primaryCampus(me *api.User) (id int, name string, err error) {
 	return me.Campus[0].ID, me.Campus[0].Name, nil
 }
 
+// fetchEventsAndRegistrations loads campus events and the user's registrations in parallel.
+// Registrations are optional and left empty on failure.
+func fetchEventsAndRegistrations(ctx context.Context, client *api.Client, userID, campusID int, futureOnly bool) ([]api.Event, []api.EventUser, error) {
+	var events []api.Event
+	var regs []api.EventUser
+	var err error
+	inParallel(
+		func() { events, err = client.GetCampusEvents(ctx, campusID, futureOnly) },
+		func() { regs, _ = client.GetUserEventsUsers(ctx, userID) },
+	)
+	return events, regs, err
+}
+
 func runEventList(parentCtx context.Context, opts *rootOptions, mine, showAll bool, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 25*time.Second)
 	defer cancel()
@@ -131,11 +144,10 @@ func runEventList(parentCtx context.Context, opts *rootOptions, mine, showAll bo
 		return err
 	}
 
-	events, err := client.GetCampusEvents(ctx, campusID, !showAll)
+	events, regList, err := fetchEventsAndRegistrations(ctx, client, me.ID, campusID, !showAll)
 	if err != nil {
 		return err
 	}
-	regList, _ := client.GetUserEventsUsers(ctx, me.ID)
 	regMap := buildEventUserMap(regList)
 
 	filtered := filterCampusEvents(events, primaryCursusID(me), regMap, mine)
@@ -166,12 +178,11 @@ func runEventInfo(parentCtx context.Context, opts *rootOptions, query string, ou
 		return err
 	}
 
-	events, err := client.GetCampusEvents(ctx, campusID, true)
+	events, regList, err := fetchEventsAndRegistrations(ctx, client, me.ID, campusID, true)
 	if err != nil {
 		return err
 	}
 	cursusEvents := filterCampusEvents(events, primaryCursusID(me), nil, false)
-	regList, _ := client.GetUserEventsUsers(ctx, me.ID)
 	regMap := buildEventUserMap(regList)
 
 	if strings.TrimSpace(query) == "" {
@@ -238,12 +249,11 @@ func runEventRegister(parentCtx context.Context, opts *rootOptions, query string
 		return err
 	}
 
-	events, err := client.GetCampusEvents(ctx, campusID, true)
+	events, regList, err := fetchEventsAndRegistrations(ctx, client, me.ID, campusID, true)
 	if err != nil {
 		return err
 	}
 	cursusEvents := filterCampusEvents(events, primaryCursusID(me), nil, false)
-	regList, _ := client.GetUserEventsUsers(ctx, me.ID)
 	regMap := buildEventUserMap(regList)
 
 	if strings.TrimSpace(query) == "" {

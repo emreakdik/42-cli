@@ -354,12 +354,20 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 		return &nextProjectsResult{CurrentRing: ringUnknown}, nil
 	}
 
-	all, err := client.GetCursusProjects(ctx, cursusID)
+	var all []api.Project
+	var full []api.ProjectUser
+	var quests []api.QuestUser
+	var err error
+	inParallel(
+		func() { full, _ = client.GetUserProjectsUsers(ctx, me.ID) },
+		func() { quests, _ = client.GetUserQuestsUsers(ctx, me.ID) },
+		func() { all, err = client.GetCursusProjects(ctx, cursusID) },
+	)
 	if err != nil {
 		return nil, err
 	}
 	enrolled := me.ProjectsUsers
-	if full, uErr := client.GetUserProjectsUsers(ctx, me.ID); uErr == nil && len(full) > 0 {
+	if len(full) > 0 {
 		enrolled = full
 	}
 
@@ -370,7 +378,6 @@ func fetchNextProjectsGrouped(ctx context.Context, client *api.Client, me *api.U
 		campusName = me.Campus[0].Name
 	}
 
-	quests, _ := client.GetUserQuestsUsers(ctx, me.ID)
 	currentRing, is42Next := userCurrentRing(quests)
 
 	var sessionIDs []int
@@ -429,14 +436,18 @@ func runProjectInfo(parentCtx context.Context, opts *rootOptions, query string, 
 	if err != nil {
 		return err
 	}
-	proj, err := client.GetProject(ctx, strconv.Itoa(res.ID))
+	var proj *api.Project
+	var teams []api.Team
+	inParallel(
+		func() { proj, err = client.GetProject(ctx, strconv.Itoa(res.ID)) },
+		func() {
+			if res.ProjectUser != nil {
+				teams, _ = client.GetUserProjectTeams(ctx, me.ID, res.ID)
+			}
+		},
+	)
 	if err != nil {
 		return err
-	}
-
-	var teams []api.Team
-	if res.ProjectUser != nil {
-		teams, _ = client.GetUserProjectTeams(ctx, me.ID, res.ID)
 	}
 
 	if opts != nil && opts.jsonOut {
@@ -1019,12 +1030,15 @@ func resolveProject(ctx context.Context, client *api.Client, me *api.User, query
 	if len(me.Campus) > 0 {
 		campusID = me.Campus[0].ID
 	}
-	is42Next := false
-	if quests, qErr := client.GetUserQuestsUsers(ctx, me.ID); qErr == nil {
-		_, is42Next = userCurrentRing(quests)
-	}
+	var quests []api.QuestUser
+	var reg []api.Project
+	inParallel(
+		func() { quests, _ = client.GetUserQuestsUsers(ctx, me.ID) },
+		func() { reg, _ = client.GetRegisterableProjects(ctx, me.ID) },
+	)
+	_, is42Next := userCurrentRing(quests)
 
-	if reg, err := client.GetRegisterableProjects(ctx, me.ID); err == nil && len(reg) > 0 {
+	if len(reg) > 0 {
 		if p := matchCampusProject(reg, q, campusID, primaryID, is42Next); p != nil {
 			return &resolvedProject{ID: p.ID, Slug: p.Slug, Name: p.Name}, nil
 		}

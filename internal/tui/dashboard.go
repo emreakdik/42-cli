@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -233,6 +234,19 @@ func (m DashboardModel) loadProfileCmd() tea.Cmd {
 	}
 }
 
+// inParallel runs independent requests at the same time and waits for all of them.
+func inParallel(fns ...func()) {
+	var wg sync.WaitGroup
+	for _, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn()
+		}()
+	}
+	wg.Wait()
+}
+
 func (m DashboardModel) loadEvalsSlotsCmd() tea.Cmd {
 	return func() tea.Msg {
 		if m.ds.EvalSlots == nil {
@@ -241,15 +255,20 @@ func (m DashboardModel) loadEvalsSlotsCmd() tea.Cmd {
 		reqCtx, cancel := context.WithTimeout(m.ctx, 25*time.Second)
 		defer cancel()
 
-		upcoming, err := m.ds.EvalSlots.GetMyUpcomingEvaluations(reqCtx)
+		var upcoming, past []api.ScaleTeam
+		var slots []api.Slot
+		var err, sErr error
+		inParallel(
+			func() { upcoming, err = m.ds.EvalSlots.GetMyUpcomingEvaluations(reqCtx) },
+			func() { slots, sErr = m.ds.EvalSlots.GetMySlots(reqCtx) },
+			func() { past, _ = m.ds.EvalSlots.GetMyPastEvaluations(reqCtx, 10) },
+		)
 		if err != nil {
 			return evalsSlotsLoadedMsg{err: err}
 		}
-		slots, sErr := m.ds.EvalSlots.GetMySlots(reqCtx)
 		if sErr != nil {
 			return evalsSlotsLoadedMsg{upcoming: upcoming, err: sErr}
 		}
-		past, _ := m.ds.EvalSlots.GetMyPastEvaluations(reqCtx, 10)
 		return evalsSlotsLoadedMsg{
 			upcoming: upcoming,
 			past:     past,
@@ -268,11 +287,16 @@ func (m DashboardModel) loadEventsCmd() tea.Cmd {
 		defer cancel()
 
 		campusID := me.Campus[0].ID
-		events, err := m.ds.Events.GetCampusEvents(reqCtx, campusID, true)
+		var events []api.Event
+		var regs []api.EventUser
+		var err error
+		inParallel(
+			func() { events, err = m.ds.Events.GetCampusEvents(reqCtx, campusID, true) },
+			func() { regs, _ = m.ds.Events.GetUserEventsUsers(reqCtx, me.ID) },
+		)
 		if err != nil {
 			return eventsLoadedMsg{err: err}
 		}
-		regs, _ := m.ds.Events.GetUserEventsUsers(reqCtx, me.ID)
 		return eventsLoadedMsg{
 			events:   events,
 			regUsers: regs,

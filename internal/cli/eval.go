@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,18 +86,20 @@ func runEvalList(parentCtx context.Context, opts *rootOptions, history bool, lim
 	if err != nil {
 		return err
 	}
-	me, err := client.GetMe(ctx)
-	if err != nil {
-		return err
-	}
-
+	var me *api.User
 	var evals []api.ScaleTeam
-	if history {
-		evals, err = client.GetMyPastEvaluations(ctx, limit)
-	} else {
-		evals, err = client.GetMyUpcomingEvaluations(ctx)
-	}
-	if err != nil {
+	var meErr, evalErr error
+	inParallel(
+		func() { me, meErr = client.GetMe(ctx) },
+		func() {
+			if history {
+				evals, evalErr = client.GetMyPastEvaluations(ctx, limit)
+			} else {
+				evals, evalErr = client.GetMyUpcomingEvaluations(ctx)
+			}
+		},
+	)
+	if err := cmp.Or(meErr, evalErr); err != nil {
 		return err
 	}
 
@@ -121,13 +124,14 @@ func runEvalClone(parentCtx context.Context, opts *rootOptions, query, targetDir
 	if err != nil {
 		return err
 	}
-	me, err := client.GetMe(ctx)
-	if err != nil {
-		return err
-	}
-
-	evals, err := client.GetMyUpcomingEvaluations(ctx)
-	if err != nil {
+	var me *api.User
+	var evals []api.ScaleTeam
+	var meErr, evalErr error
+	inParallel(
+		func() { me, meErr = client.GetMe(ctx) },
+		func() { evals, evalErr = client.GetMyUpcomingEvaluations(ctx) },
+	)
+	if err := cmp.Or(meErr, evalErr); err != nil {
 		return err
 	}
 
