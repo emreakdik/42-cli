@@ -111,7 +111,7 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 	var locs []api.Location
 	inParallel(
 		func() { entries, err = client.GetProjectUsersByCampus(ctx, projID, campusID, statuses) },
-		func() { locs, _ = client.GetCampusActiveLocations(ctx, campusID) },
+		func() { locs, _ = client.GetCampusActiveLocations(api.RequireFresh(ctx), campusID) },
 	)
 	if err != nil {
 		return err

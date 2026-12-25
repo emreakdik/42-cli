@@ -166,6 +166,7 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 		return fmt.Errorf("save token: %w", err)
 	}
 	forgetCachedUser(store)
+	defer warmCacheAfterLogin()
 
 	// Single confirmation request to verify identity after login.
 	verifyCtx, verifyCancel := context.WithTimeout(parentCtx, 15*time.Second)

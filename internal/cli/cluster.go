@@ -226,6 +226,15 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
+	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
+	jsonOut := opts != nil && opts.jsonOut
+	var staleness *api.Staleness
+	if !staticMode && !jsonOut {
+		// The live map replaces old data itself as soon as it is open.
+		ctx, staleness = api.AllowStale(ctx)
+		parentCtx = api.RequireFresh(parentCtx)
+	}
+
 	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
@@ -235,8 +244,6 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
-	jsonOut := opts != nil && opts.jsonOut
 	knownHosts, fresh := client.CachedCampusKnownHosts(campusID)
 
 	var locations []api.Location
@@ -287,7 +294,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return nil
 	}
 
-	return runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, locations, knownHosts, fresh, out)
+	return runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, locations, knownHosts, fresh, staleness.Oldest(), out)
 }
 
 type seatRenderState struct {
