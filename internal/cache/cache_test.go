@@ -112,10 +112,10 @@ func TestFileCacheStaleReadsAndPrune(t *testing.T) {
 	if hit, _ := fc.Get("k", &got); hit {
 		t.Fatal("expired entry must miss on Get")
 	}
-	if hit, _ := fc.GetStale("k", &got, 2*time.Hour); !hit || got != want {
+	if _, hit, _ := fc.GetStale("k", &got, 2*time.Hour); !hit || got != want {
 		t.Fatalf("expected stale hit, got hit=%v val=%+v", hit, got)
 	}
-	if hit, _ := fc.GetStale("k", &got, time.Minute); hit {
+	if _, hit, _ := fc.GetStale("k", &got, time.Minute); hit {
 		t.Fatal("entry older than maxStale must miss")
 	}
 

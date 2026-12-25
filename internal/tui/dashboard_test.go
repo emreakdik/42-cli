@@ -406,13 +406,13 @@ func TestDashboardResponsiveBounds(t *testing.T) {
 	m := NewDashboardModel(context.Background(), ds)
 	m.now = func() time.Time { return now }
 
-	next, _ := m.Update(m.loadProfileCmd()())
+	next, _ := m.Update(m.loadProfileCmd(false)())
 	m = next.(DashboardModel)
-	next, _ = m.Update(m.loadEvalsSlotsCmd()())
+	next, _ = m.Update(m.loadEvalsSlotsCmd(false)())
 	m = next.(DashboardModel)
-	next, _ = m.Update(m.loadEventsCmd()())
+	next, _ = m.Update(m.loadEventsCmd(false)())
 	m = next.(DashboardModel)
-	next, _ = m.Update(m.loadClusterCmd(false)())
+	next, _ = m.Update(m.loadClusterCmd(false, false)())
 	m = next.(DashboardModel)
 
 	sizes := [][2]int{{60, 20}, {88, 28}, {120, 36}}
@@ -464,7 +464,7 @@ func TestDashboardClusterTab(t *testing.T) {
 
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = next.(DashboardModel)
-	next, _ = m.Update(m.loadProfileCmd()())
+	next, _ = m.Update(m.loadProfileCmd(false)())
 	m = next.(DashboardModel)
 
 	// Press '5' -> Cluster tab lazy-loads locations.
@@ -552,10 +552,10 @@ func TestDashboardClusterDrawsBeforeHostsArrive(t *testing.T) {
 	ds.Cluster.(*fakeClusterReader).knownHosts = []string{"k1m0s1", "k1m6s8", "k4m1s1"}
 	m := NewDashboardModel(context.Background(), ds)
 	m.now = func() time.Time { return now }
-	next, _ := m.Update(m.loadProfileCmd()())
+	next, _ := m.Update(m.loadProfileCmd(false)())
 	m = next.(DashboardModel)
 
-	next, hostsCmd := m.Update(m.loadClusterCmd(false)())
+	next, hostsCmd := m.Update(m.loadClusterCmd(false, false)())
 	m = next.(DashboardModel)
 	if !m.clusterLoaded || len(m.clusterGrids) != 2 || hostsCmd == nil {
 		t.Fatalf("map should be drawn first, then hosts requested: loaded=%v grids=%d", m.clusterLoaded, len(m.clusterGrids))
@@ -666,7 +666,7 @@ func TestDashboardActiveTabGoesBeforePrefetch(t *testing.T) {
 	if !m.loadingEvents || m.loadingStats || m.loadingCluster {
 		t.Fatal("only the open tab should load once the profile is known")
 	}
-	next, cmd := m.Update(m.loadEventsCmd()())
+	next, cmd := m.Update(m.loadEventsCmd(false)())
 	m = next.(DashboardModel)
 	if !m.loadingStats || m.loadingCluster {
 		t.Error("the profile parts come next, before other tabs")

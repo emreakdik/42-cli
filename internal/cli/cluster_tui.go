@@ -202,10 +202,17 @@ func (m clusterTUIModel) activeLayout() gridLayout {
 }
 
 func (m clusterTUIModel) Init() tea.Cmd {
-	if !m.fetchHosts || m.fetcher == nil {
+	if m.fetcher == nil {
 		return nil
 	}
-	return m.hostsCmd()
+	var cmds []tea.Cmd
+	if m.refreshing {
+		cmds = append(cmds, m.refreshCmd())
+	}
+	if m.fetchHosts {
+		cmds = append(cmds, m.hostsCmd())
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m clusterTUIModel) hostsCmd() tea.Cmd {
@@ -920,6 +927,7 @@ func runClusterTUI(
 	locations []api.Location,
 	knownHosts []string,
 	hostsFresh bool,
+	locationsAge time.Duration, // 0 when current
 	out io.Writer,
 ) error {
 	width := clusterDefaultWidth
@@ -936,7 +944,8 @@ func runClusterTUI(
 
 	defer pauseGlobalSpinner()()
 	grids := buildClusterGridsWithHosts(locations, knownHosts)
-	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now())
+	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now().Add(-locationsAge))
+	model.refreshing = locationsAge > 0 // Init loads the current seats
 	model.locations = locations
 	model.knownHosts = knownHosts
 	model.fetchHosts = !hostsFresh

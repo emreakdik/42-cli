@@ -29,6 +29,9 @@ type rootOptions struct {
 	noCache bool
 	jsonOut bool
 	debug   bool
+
+	background bool // refreshing the cache with nobody watching
+	staleness  *api.Staleness
 }
 
 // Execute builds and runs the root intra command.
@@ -145,7 +148,11 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 			}
 			return cmd.Help()
 		},
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			allowInstantAnswer(cmd, opts)
+		},
 		PersistentPostRun: func(cmd *cobra.Command, _ []string) {
+			finishInstantAnswer(cmd, opts)
 			maybePromptAutoUpdate(cmd, opts)
 		},
 	}
@@ -186,6 +193,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 	addGrouped(groupSystem, newLangCmd())
 	addGrouped(groupSystem, newCacheCmd())
 	addGrouped(groupSystem, newUpdateCmd(opts))
+	cmd.AddCommand(newRefreshCacheCmd())
 
 	installStyledHelp(cmd)
 
@@ -256,6 +264,9 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 		refreshed, err = p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
 	}
 	if err != nil {
+		if renewed := p.renewedElsewhere(ctx, tok.AccessToken); renewed != "" {
+			return renewed, nil
+		}
 		return "", &UserError{
 			Message: "Could not refresh your expired 42 Intra session.",
 			Hint:    "Run 'intra auth login' to sign in again.",
@@ -269,6 +280,22 @@ func (p *storedTokenProvider) AccessToken(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("persist refreshed token: %w", err)
 	}
 	return refreshed.AccessToken, nil
+}
+
+// renewedElsewhere waits briefly for another intra process, such as the background refresh, to save
+// a new token. A refresh token works only once, so of two processes renewing together one fails.
+func (p *storedTokenProvider) renewedElsewhere(ctx context.Context, old string) string {
+	for range 6 {
+		if tok, err := p.store.LoadToken(); err == nil && tok.AccessToken != "" && tok.AccessToken != old {
+			return tok.AccessToken
+		}
+		select {
+		case <-ctx.Done():
+			return ""
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return ""
 }
 
 func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) {
@@ -300,6 +327,9 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 		refreshed, err = p.authClient.Refresh(ctx, p.cfg, tok.RefreshToken)
 	}
 	if err != nil {
+		if renewed := p.renewedElsewhere(ctx, tok.AccessToken); renewed != "" {
+			return renewed, nil
+		}
 		return "", &UserError{
 			Message: "Could not refresh your 42 Intra session.",
 			Hint:    "Run 'intra auth login' to sign in again.",
@@ -355,6 +385,10 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		if brokerURL := cfg.EffectiveBrokerURL(); brokerURL != "" {
 			clientOpts = append(clientOpts, api.WithCacheProxyURL(brokerURL))
 		}
+	}
+	if opts != nil && opts.background {
+		// Leave at least half of 42's limit to the command the user runs next.
+		clientOpts = append(clientOpts, api.WithRateLimit(1, 1))
 	}
 	if opts == nil || !opts.jsonOut {
 		if sp := getOrInitStderrSpinner(); sp != nil {

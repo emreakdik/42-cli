@@ -97,8 +97,8 @@ func runProfile(parentCtx context.Context, opts *rootOptions, login string, out 
 	if login == "" {
 		maxWait = ownCoalitionWait(client, user.ID)
 	}
-	if opts != nil && opts.jsonOut {
-		maxWait = 0 // scripts need complete data
+	if opts != nil && (opts.jsonOut || opts.background) {
+		maxWait = 0 // scripts and the cache need complete data
 	}
 	coalitions, locStats, skipped := fetchProfileExtras(ctx, client, user.ID, maxWait, extra...)
 

@@ -274,6 +274,15 @@ func (c *Client) ForgetUser() {
 		"/v2/me/scale_teams?filter[future]=true&sort=begin_at",
 		"/v2/me/slots?filter[future]=true&sort=begin_at&page[size]=100",
 	)
+	for limit := 1; limit <= maxPastEvaluations; limit++ {
+		c.InvalidateCache(pastEvaluationsPath(limit))
+	}
+}
+
+const maxPastEvaluations = 100
+
+func pastEvaluationsPath(limit int) string {
+	return fmt.Sprintf("/v2/me/scale_teams?filter[future]=false&sort=-begin_at&page[size]=%d", limit)
 }
 
 func (c *Client) identityCacheKey() string {
@@ -331,7 +340,7 @@ func (c *Client) CachedUserCoalitions(userID int) []Coalition {
 	var coalitions []Coalition
 	if c.cache != nil {
 		key := fmt.Sprintf("GET:%s/v2/users/%d/coalitions", c.baseURL, userID)
-		_, _ = c.cache.GetStale(key, &coalitions, maxStaleCatalog)
+		_, _, _ = c.cache.GetStale(key, &coalitions, maxStaleCatalog)
 	}
 	return coalitions
 }
@@ -364,11 +373,9 @@ func (c *Client) GetMyPastEvaluations(ctx context.Context, limit int) ([]ScaleTe
 	if limit <= 0 {
 		limit = 30
 	}
-	if limit > 100 {
-		limit = 100
-	}
+	limit = min(limit, maxPastEvaluations)
 	var evals []ScaleTeam
-	path := fmt.Sprintf("/v2/me/scale_teams?filter[future]=false&sort=-begin_at&page[size]=%d", limit)
+	path := pastEvaluationsPath(limit)
 	if err := c.getJSON(ctx, path, ttlEvaluations, &evals); err != nil {
 		return nil, fmt.Errorf("get past evaluations: %w", err)
 	}
@@ -458,10 +465,8 @@ func (c *Client) GetCampusActiveLocations(ctx context.Context, campusID int) ([]
 
 	cacheKey := c.campusActiveLocationsCacheKey(campusID)
 	var all []Location
-	if c.cache != nil && !c.noCache {
-		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
-			return all, nil
-		}
+	if c.fromCache(ctx, cacheKey, ttlActiveLocations, &all) {
+		return all, nil
 	}
 
 	const pageSize = 100
@@ -566,7 +571,7 @@ func (c *Client) CachedCampusKnownHosts(campusID int) (hosts []string, fresh boo
 	if hit, err := c.cache.Get(cacheKey, &hosts); err == nil && hit {
 		return hosts, !c.noCache
 	}
-	_, _ = c.cache.GetStale(cacheKey, &hosts, maxStaleCatalog)
+	_, _, _ = c.cache.GetStale(cacheKey, &hosts, maxStaleCatalog)
 	return hosts, false
 }
 
@@ -766,10 +771,8 @@ func (c *Client) GetUserProjectsUsers(ctx context.Context, userID int) ([]Projec
 
 	cacheKey := c.userProjectsAllCacheKey(userID)
 	var all []ProjectUser
-	if c.cache != nil && !c.noCache {
-		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
-			return all, nil
-		}
+	if c.fromCache(ctx, cacheKey, ttlProfile, &all) {
+		return all, nil
 	}
 
 	const pageSize = 100
@@ -830,10 +833,8 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 
 	cacheKey := fmt.Sprintf("CURSUS_ALL:%s/v2/cursus/%d/projects", c.baseURL, cursusID)
 	var all []Project
-	if c.cache != nil && !c.noCache {
-		if hit, err := c.cache.Get(cacheKey, &all); err == nil && hit {
-			return all, nil
-		}
+	if c.fromCache(ctx, cacheKey, ttlCatalog, &all) {
+		return all, nil
 	}
 
 	// Projects are heavy (~50 KB each): 100 per page takes 42 longer than the attempt timeout.
@@ -847,7 +848,7 @@ func (c *Client) GetCursusProjects(ctx context.Context, cursusID int) ([]Project
 	if err != nil {
 		var stale []Project
 		if c.cache != nil && !c.noCache && ctx.Err() == nil {
-			if hit, sErr := c.cache.GetStale(cacheKey, &stale, maxStaleCatalog); sErr == nil && hit {
+			if _, hit, sErr := c.cache.GetStale(cacheKey, &stale, maxStaleCatalog); sErr == nil && hit {
 				return stale, nil
 			}
 		}
@@ -1055,8 +1056,12 @@ func (c *Client) getJSON(ctx context.Context, path string, ttl time.Duration, ds
 // (0 when unknown, including on cache hits).
 func (c *Client) getJSONWith(ctx context.Context, path string, ttl time.Duration, dst any, opts requestOptions) (int, error) {
 	cacheKey := "GET:" + c.baseURL + path
-	if c.cache != nil && !c.noCache && ttl > 0 {
-		if hit, err := c.cache.Get(cacheKey, dst); err == nil && hit {
+	if ttl > 0 {
+		cacheCtx := ctx
+		if opts.heavy {
+			cacheCtx = RequireFresh(ctx) // the combined list must not count old pages as new
+		}
+		if c.fromCache(cacheCtx, cacheKey, ttl, dst) {
 			return 0, nil
 		}
 	}
