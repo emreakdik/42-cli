@@ -12,6 +12,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/i18n"
+	"github.com/emreakdik/42-cli/internal/tui"
 )
 
 type seatDensity int
@@ -269,7 +270,11 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return nil
 	}
 
-	return runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, grids, knownHosts, out)
+	chatLogin, err := runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, grids, knownHosts, out)
+	if err != nil || chatLogin == "" {
+		return err
+	}
+	return runDashboardAt(parentCtx, opts, tui.ChatStart{Open: true, Login: chatLogin})
 }
 
 type seatRenderState struct {

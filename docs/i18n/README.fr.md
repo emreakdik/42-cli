@@ -53,7 +53,7 @@ Votre navigateur ouvre l'Intra 42 pour autoriser l'accès — aucune création m
 
 - **Tableau de bord TUI plein écran (`intra`) :** Une interface claire à 6 onglets réunissant votre profil et heatmap de logtime ASCII, vos projets, évaluations & créneaux, événements du campus, la carte des clusters en direct et le chat du campus.
 - **Carte des clusters en direct (`intra cluster`) :** Voyez qui est installé sur quel poste de votre campus. S'adapte automatiquement à la taille du terminal, met en évidence votre poste et vos amis, affiche une fiche détaillée avec `Enter` et ouvre le profil Intra avec `o`.
-- **Chat du campus (`intra chat`) :** Un salon facultatif par campus, avec blocage et signalement intégrés. Les messages sont supprimés après 24 heures et ne sont pas chiffrés de bout en bout. Nécessite la connexion en un clic.
+- **Chat du campus & messages privés (`intra chat`) :** Un salon facultatif par campus et des messages en tête-à-tête, avec blocage et signalement intégrés. Appuyez sur `c` sur un étudiant dans la carte des clusters ou la recherche de coéquipiers pour lui écrire ; il reçoit le message s'il a lui aussi rejoint le chat. Les messages du salon sont supprimés après 24 heures, les privés après 7 jours. Rien n'est chiffré de bout en bout. Nécessite la connexion en un clic.
 - **Recherche de coéquipiers (`intra peers`) :** Besoin d'un partenaire pour un projet de groupe ? Affiche les étudiants de votre campus inscrits au même projet qui cherchent encore une équipe ou ont une équipe ouverte — les étudiants présents en cluster apparaissent en premier. Appuyez sur `Enter` pour voir le profil ou `o` pour l'ouvrir dans l'Intra.
 - **Projets, Holy Graph & Norme 42 (`intra project`, `intra norm`) :** Parcourez vos projets actifs, découvrez les prochains projets de votre anneau Holy Graph (`42next` & `42cursus`), clonez vos dépôts Vogsphere, lisez les sujets et ouvrez le PDF officiel de la Norme 42.
 - **Planificateur de créneaux & Évaluations (`intra slot`, `intra eval`) :** Ouvrez ou fermez vos créneaux dans une grille interactive sur 7 jours — ou via des raccourcis comme `intra slot open +1h 2h` — et clonez les dépôts d'évaluation en une commande.
@@ -69,6 +69,7 @@ Votre navigateur ouvre l'Intra 42 pour autoriser l'accès — aucune création m
 intra                           # Lancer le tableau de bord TUI à 6 onglets
 intra dashboard                 # Commande explicite (alias : ui, tui)
 intra chat                      # Ouvrir le salon de discussion du campus
+intra chat <login>              # Écrire à un étudiant de votre campus
 ```
 
 ### Carte des clusters
@@ -148,6 +149,7 @@ Options globales disponibles sur chaque commande : `--no-cache` · `--json` · `
 | `m` / `Home` | Aller directement à votre poste dans l'onglet Clusters |
 | `/` · `f` · `h` | Chercher (Projets/Événements) · Filtrer les projets · Historique des évals |
 | `Enter` | Voir la fiche profil (Clusters/Peers) ou s'inscrire/se désinscrire |
+| `c` · `Ctrl+N` / `Ctrl+P` | Écrire à l'étudiant sélectionné (Clusters/Peers/Chat) · Chat suivant / précédent (Chat) |
 | `o` | Ouvrir le profil, projet, événement ou étudiant dans le navigateur |
 | `r` | Actualiser la vue active |
 | `?` · `q` | Aide · Quitter |

@@ -78,6 +78,7 @@ type clusterTUIModel struct {
 
 	refreshing bool
 	statusNote string
+	chatLogin  string // set when the user leaves this screen to message someone
 
 	detailOpen    bool
 	detailLoading bool
@@ -278,6 +279,8 @@ func (m clusterTUIModel) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "o":
 			m.openStudentInBrowser(m.detailLogin)
 			return m, nil
+		case "c":
+			return m.startChat(m.detailLogin)
 		}
 	}
 	return m, nil
@@ -307,6 +310,15 @@ func (m *clusterTUIModel) openStudentInBrowser(login string) {
 		return
 	}
 	m.statusNote = fmt.Sprintf("Opened @%s in browser.", login)
+}
+
+// startChat leaves the map to open a direct conversation; messaging yourself is ignored.
+func (m clusterTUIModel) startChat(login string) (tea.Model, tea.Cmd) {
+	if login == "" || strings.EqualFold(login, m.myLogin) {
+		return m, nil
+	}
+	m.chatLogin = login
+	return m, tea.Quit
 }
 
 func (m clusterTUIModel) handleGridKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -373,6 +385,10 @@ func (m clusterTUIModel) handleGridKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.openStudentInBrowser(cell.Location.User.Login)
 			} else {
 				m.statusNote = "Select an occupied desk to open their Intra profile."
+			}
+		case "c":
+			if cell, ok := m.selectedSeat(); ok && cell.Location != nil {
+				return m.startChat(cell.Location.User.Login)
 			}
 		case "m":
 			m.jumpToUser(m.myLogin, "You are not currently seated at a cluster desk.")
@@ -634,6 +650,7 @@ func (m clusterTUIModel) renderDetailView() string {
 		lines = append(lines, "", mutedStyle.Render(m.statusNote))
 	}
 	lines = append(lines, "", renderCLIKeyBar([]cliKeyHint{
+		{"c", i18n.T("chat.key.dm")},
 		{"o", i18n.T("tui.key.open")},
 		{"Esc", i18n.T("tui.key.back")},
 		{"q", i18n.T("tui.key.quit")},
@@ -779,6 +796,7 @@ func (m clusterTUIModel) renderGridView() string {
 		{"↑↓←→", i18n.T("tui.key.move")},
 		{"Tab", i18n.T("tui.key.cluster")},
 		{"Enter", i18n.T("tui.key.details")},
+		{"c", i18n.T("chat.key.dm")},
 		{"o", i18n.T("tui.key.open")},
 		{"z", i18n.T("tui.key.zoom")},
 		{"m", i18n.T("tui.key.me")},
@@ -868,7 +886,7 @@ func runClusterTUI(
 	grids []clusterGrid,
 	knownHosts []string,
 	out io.Writer,
-) error {
+) (chatLogin string, err error) {
 	width := clusterDefaultWidth
 	height := defaultViewHeight
 	if f, ok := out.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
@@ -884,6 +902,9 @@ func runClusterTUI(
 	defer pauseGlobalSpinner()()
 	model := newClusterTUIModel(ctx, client, campusID, campusName, myLogin, findLogin, clusterFilter, grids, width, height, time.Now())
 	model.knownHosts = knownHosts
-	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
-	return err
+	final, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+	if fm, ok := final.(clusterTUIModel); ok {
+		chatLogin = fm.chatLogin
+	}
+	return chatLogin, err
 }

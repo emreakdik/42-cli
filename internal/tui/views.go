@@ -42,8 +42,8 @@ func (m DashboardModel) renderTabBar(width int) string {
 			i18n.T("tui.tab.chat"),
 		}
 	}
-	if m.chat.unread > 0 {
-		titles[tabChat] += fmt.Sprintf(" (%d)", minInt(m.chat.unread, 99))
+	if n := m.chatUnreadTotal(); n > 0 {
+		titles[tabChat] += fmt.Sprintf(" (%d)", minInt(n, 99))
 	}
 
 	var tabs []string
@@ -163,6 +163,7 @@ func (m DashboardModel) renderFooterKeyBar(width int) string {
 			{"↑↓←→", i18n.T("tui.key.move")},
 			{"PgUp/Dn", i18n.T("tui.key.cluster")},
 			{"z", i18n.T("tui.key.zoom")},
+			{"c", i18n.T("chat.key.dm")},
 			{"o", i18n.T("tui.key.open")},
 			{"r", i18n.T("tui.key.refresh")},
 			{"?", i18n.T("tui.key.help")},

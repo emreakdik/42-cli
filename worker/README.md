@@ -8,10 +8,11 @@ A lightweight Cloudflare Worker that powers one-click `intra auth login` (so stu
 - **Shared edge cache allowlist:** Only public campus/project `GET` endpoints (`/v2/campus/:id/locations`, `/v2/projects/:id/projects_users`, `/v2/campus/:id/events`, `/v2/projects/:id`, `/v2/cursus/:id/projects`, `/v2/project_data`) are cached in `caches.default`.
 
 ## Campus Chat
-`GET /chat/campus` upgrades to a WebSocket and joins the caller to the room of their primary campus (one SQLite-backed `CampusRoom` Durable Object per campus).
+`GET /chat/campus` upgrades to a WebSocket and joins the caller to the room of their primary campus (one SQLite-backed `CampusRoom` Durable Object per campus). The same connection and object carry direct messages between members of that campus.
 
 - **Identity:** the caller's 42 token is checked against `/oauth/token/info` and `/v2/me`. Only tokens issued to this Worker's own `FT_CLIENT_ID` are accepted. The token is never stored; the resolved identity (user id, login, campus) is cached for up to 5 minutes under the token's SHA-256.
-- **Stored data:** messages for 24 hours; reports, including a copy of the message, for 7 days; block lists until unblocked; bans until they expire. Messages are **not** end-to-end encrypted, so whoever operates the Worker can read them.
+- **Direct messages:** only people who joined the chat, and have not left, can receive them. Messages wait for offline members. A blocked sender is not told about the block.
+- **Stored data:** room messages for 24 hours; direct messages for 7 days; the member list (user id, login, last seen) until someone leaves, or 30 days after they were last seen; reports, including a copy of the message, for 7 days; block lists until unblocked; bans until they expire. Messages, including direct ones, are **not** end-to-end encrypted, so whoever operates the Worker can read them.
 - **Limits:** 500 characters per message, 5 messages per 10 seconds, 3 sessions per user.
 
 ### Moderation
@@ -19,7 +20,7 @@ Set a secret with `npx wrangler secret put CHAT_ADMIN_TOKEN`; without it these e
 
 | Request | Effect |
 | :--- | :--- |
-| `GET /chat/admin/reports?campus_id=50` | List reports, with the author's `author_id` |
+| `GET /chat/admin/reports?campus_id=50` | List reports, with the author's `author_id` and whether it was a direct message (`is_dm`) |
 | `POST /chat/admin/ban` `{"campus_id":50,"user_id":1,"hours":24}` | Disconnect the user, delete their messages, refuse reconnects |
 | `POST /chat/admin/unban` `{"campus_id":50,"user_id":1}` | Lift a ban |
 

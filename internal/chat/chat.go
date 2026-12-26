@@ -23,6 +23,7 @@ const (
 	pingInterval = 30 * time.Second
 	readLimit    = 1 << 20
 
+	closeLeft     = websocket.StatusCode(4001)
 	closeBanned   = websocket.StatusCode(4003)
 	closeReplaced = websocket.StatusCode(4008)
 )
@@ -32,6 +33,7 @@ var (
 	ErrOneClickRequired = errors.New("chat requires one-click login")
 	ErrUnauthorized     = errors.New("42 session rejected by chat")
 	ErrBanned           = errors.New("banned from chat")
+	ErrLeft             = errors.New("left the chat from another session")
 	ErrReplaced         = errors.New("chat session replaced by a newer one")
 	ErrUnavailable      = errors.New("chat is not available on this server")
 	ErrNoCampus         = errors.New("no campus on this 42 account")
@@ -39,7 +41,7 @@ var (
 
 // IsPermanent reports whether err should stop automatic reconnects.
 func IsPermanent(err error) bool {
-	for _, target := range []error{ErrOneClickRequired, ErrUnauthorized, ErrBanned, ErrReplaced, ErrUnavailable, ErrNoCampus} {
+	for _, target := range []error{ErrOneClickRequired, ErrUnauthorized, ErrBanned, ErrLeft, ErrReplaced, ErrUnavailable, ErrNoCampus} {
 		if errors.Is(err, target) {
 			return true
 		}
@@ -47,18 +49,27 @@ func IsPermanent(err error) bool {
 	return false
 }
 
-// Message is a single campus chat message.
+// Message is a single chat message. To is empty in the campus room and set in direct messages.
 type Message struct {
 	ID    int64  `json:"id"`
 	Login string `json:"login"`
+	To    string `json:"to"`
 	Body  string `json:"body"`
 	TS    int64  `json:"ts"`
+}
+
+// Thread summarizes a direct conversation.
+type Thread struct {
+	Login  string `json:"login"`
+	TS     int64  `json:"ts"`
+	Unread int    `json:"unread"`
 }
 
 // Time returns the server timestamp in local time.
 func (m Message) Time() time.Time { return time.UnixMilli(m.TS) }
 
-// Event is a server-to-client frame. Type is one of welcome, message, join, leave, history, ok, error.
+// Event is a server-to-client frame. Type is one of welcome, message, dm, thread, read, join, leave,
+// history, ok, error.
 type Event struct {
 	Type           string    `json:"type"`
 	Login          string    `json:"login"`
@@ -66,14 +77,17 @@ type Event struct {
 	Online         []string  `json:"online"`
 	Messages       []Message `json:"messages"`
 	Blocked        []string  `json:"blocked"`
+	Threads        []Thread  `json:"threads"`
+	Member         bool      `json:"member"`
 	RetentionHours float64   `json:"retention_hours"`
+	DMRetention    float64   `json:"dm_retention_hours"`
 	MaxChars       int       `json:"max_chars"`
 	Message        Message   `json:"message"`
 	Action         string    `json:"action"`
 	Code           string    `json:"code"`
 }
 
-// Command is a client-to-server frame. Type is one of send, block, unblock, report.
+// Command is a client-to-server frame. Type is one of send, dm, open, read, leave, block, unblock, report.
 type Command struct {
 	Type      string `json:"type"`
 	Body      string `json:"body,omitempty"`
@@ -196,6 +210,8 @@ func (s *Session) Next() (Event, error) {
 		if err != nil {
 			s.Close()
 			switch websocket.CloseStatus(err) {
+			case closeLeft:
+				return Event{}, ErrLeft
 			case closeBanned:
 				return Event{}, ErrBanned
 			case closeReplaced:
@@ -239,6 +255,9 @@ func (e *Event) clean() {
 	for i := range e.Messages {
 		e.Messages[i].clean()
 	}
+	for i := range e.Threads {
+		e.Threads[i].Login = Clean(e.Threads[i].Login)
+	}
 	for _, list := range [][]string{e.Online, e.Blocked} {
 		for i := range list {
 			list[i] = Clean(list[i])
@@ -248,6 +267,7 @@ func (e *Event) clean() {
 
 func (m *Message) clean() {
 	m.Login = Clean(m.Login)
+	m.To = Clean(m.To)
 	m.Body = Clean(m.Body)
 }
 

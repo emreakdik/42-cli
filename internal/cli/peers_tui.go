@@ -59,6 +59,7 @@ type peersTUIModel struct {
 	height     int
 	now        time.Time
 	statusNote string
+	chatLogin  string // set when the user leaves this screen to message someone
 
 	detailOpen    bool
 	detailLoading bool
@@ -184,6 +185,9 @@ func (m peersTUIModel) handleDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "o":
 			m.openPeerInBrowser(m.detailPeer.Login)
 			return m, nil
+		case "c":
+			m.chatLogin = m.detailPeer.Login
+			return m, tea.Quit
 		}
 	}
 	return m, nil
@@ -232,6 +236,11 @@ func (m peersTUIModel) handleListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "o":
 			if peer, ok := m.selectedPeer(); ok {
 				m.openPeerInBrowser(peer.Login)
+			}
+		case "c":
+			if peer, ok := m.selectedPeer(); ok {
+				m.chatLogin = peer.Login
+				return m, tea.Quit
 			}
 		}
 	}
@@ -380,6 +389,7 @@ func (m peersTUIModel) renderDetailView() string {
 		lines = append(lines, "", mutedStyle.Render(m.statusNote))
 	}
 	lines = append(lines, "", renderCLIKeyBar([]cliKeyHint{
+		{"c", i18n.T("chat.key.dm")},
 		{"o", i18n.T("tui.key.open")},
 		{"Esc", i18n.T("tui.key.back")},
 		{"q", i18n.T("tui.key.quit")},
@@ -480,6 +490,7 @@ func (m peersTUIModel) renderListView() string {
 	lines = append(lines, renderCLIKeyBar([]cliKeyHint{
 		{"↑↓", i18n.T("tui.key.select")},
 		{"Enter", i18n.T("tui.key.details")},
+		{"c", i18n.T("chat.key.dm")},
 		{"o", i18n.T("tui.key.open")},
 		{"f", i18n.T("tui.key.filter")},
 		{"q", i18n.T("tui.key.quit")},
@@ -495,7 +506,7 @@ func runPeersTUI(
 	maxPeople int,
 	candidates []peerCandidate,
 	out io.Writer,
-) error {
+) (chatLogin string, err error) {
 	width := detectClusterTerminalWidth(out)
 	height := defaultViewHeight
 	if f, ok := out.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
@@ -510,6 +521,9 @@ func runPeersTUI(
 
 	defer pauseGlobalSpinner()()
 	model := newPeersTUIModel(ctx, client, projectName, campusName, maxPeople, candidates, width, height, time.Now())
-	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
-	return err
+	final, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+	if fm, ok := final.(peersTUIModel); ok {
+		chatLogin = fm.chatLogin
+	}
+	return chatLogin, err
 }

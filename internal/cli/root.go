@@ -90,7 +90,7 @@ func storeNeedsLogin(store *config.Store) bool {
 	return false
 }
 
-func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions, startOnChat bool) error {
+func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions, start tui.ChatStart) error {
 	if needsLogin() {
 		accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
 		fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
@@ -103,12 +103,16 @@ func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions, startOnChat 
 			return err
 		}
 	}
+	return runDashboardAt(cmd.Context(), opts, start)
+}
+
+func runDashboardAt(ctx context.Context, opts *rootOptions, start tui.ChatStart) error {
 	client, provider, err := buildAPIClientWithTokens(opts)
 	if err != nil {
 		return err
 	}
 	defer pauseGlobalSpinner()()
-	return tui.RunDashboard(cmd.Context(), client, newChatService(provider), startOnChat)
+	return tui.RunDashboard(ctx, client, newChatService(provider), start)
 }
 
 func newRootCmd(opts *rootOptions) *cobra.Command {
@@ -141,7 +145,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() && (opts == nil || !opts.jsonOut) {
-				return runInteractiveDashboard(cmd, opts, false)
+				return runInteractiveDashboard(cmd, opts, tui.ChatStart{})
 			}
 			return cmd.Help()
 		},
@@ -206,7 +210,7 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			return runInteractiveDashboard(cmd, opts, false)
+			return runInteractiveDashboard(cmd, opts, tui.ChatStart{})
 		},
 	}
 }

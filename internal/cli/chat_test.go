@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/chat"
 	"github.com/emreakdik/42-cli/internal/config"
 )
@@ -30,5 +34,25 @@ func TestChatServicePersistsOptInAndRefusesCustomApps(t *testing.T) {
 	}
 	if _, err := svc.Connect(context.Background()); !errors.Is(err, chat.ErrOneClickRequired) {
 		t.Fatalf("Connect() with a custom app = %v", err)
+	}
+}
+
+func TestChatShortcutLeavesPeersAndClusterScreens(t *testing.T) {
+	key := tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")}
+
+	peers := newPeersTUIModel(context.Background(), nil, "p", "k", 2, []peerCandidate{{Login: "zeynep"}}, 80, 24, time.Now())
+	next, cmd := peers.Update(key)
+	if got := next.(peersTUIModel).chatLogin; got != "zeynep" || cmd == nil {
+		t.Fatalf("peers chatLogin=%q cmd=%v", got, cmd)
+	}
+
+	loc := api.Location{Host: "k1r1s1", User: api.LocationUser{Login: "ahmet"}}
+	grids := buildClusterGridsWithHosts([]api.Location{loc}, nil)
+	for _, tc := range []struct{ me, want string }{{"zeynep", "ahmet"}, {"ahmet", ""}} {
+		m := newClusterTUIModel(context.Background(), nil, 1, "k", tc.me, "", "", grids, 100, 30, time.Now())
+		next, _ := m.Update(key)
+		if got := next.(clusterTUIModel).chatLogin; got != tc.want {
+			t.Fatalf("cluster as %s: chatLogin=%q want %q", tc.me, got, tc.want)
+		}
 	}
 }

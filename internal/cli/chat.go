@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -13,18 +14,22 @@ import (
 
 func newChatCmd(opts *rootOptions) *cobra.Command {
 	return &cobra.Command{
-		Use:   "chat",
+		Use:   "chat [login]",
 		Short: i18n.T("cmd.chat.short"),
 		Long:  i18n.T("cmd.chat.long"),
-		Args:  cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			if !isInteractiveTTY() {
 				return &UserError{
 					Message: i18n.T("root.err.tty_required"),
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			return runInteractiveDashboard(cmd, opts, true)
+			start := tui.ChatStart{Open: true}
+			if len(args) > 0 {
+				start.Login = strings.TrimPrefix(args[0], "@")
+			}
+			return runInteractiveDashboard(cmd, opts, start)
 		},
 	}
 }

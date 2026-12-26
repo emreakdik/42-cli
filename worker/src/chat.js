@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 // Campus chat: one CampusRoom Durable Object per 42 campus, reached over a WebSocket.
+// It holds the shared room and the direct messages between members of that campus.
 // Identity and campus always come from 42 Intra (never from the client).
 
 const DEFAULT_FT_API_BASE = "https://api.intra.42.fr";
@@ -8,16 +9,20 @@ const UPSTREAM_TIMEOUT_MS = 8000;
 const IDENTITY_TTL_SECONDS = 300;
 
 const DEFAULT_RETENTION_HOURS = 24;
+const DEFAULT_DM_RETENTION_HOURS = 7 * 24;
+const MEMBER_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 const REPORT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const HISTORY_LIMIT = 100;
 const MAX_BODY_CHARS = 500;
 const MAX_FRAME_CHARS = 4096;
 const MAX_SOCKETS_PER_USER = 3;
 const MAX_BLOCKS_PER_USER = 500;
+const MAX_THREADS = 50;
 
 const SEND_LIMIT = { max: 5, windowMs: 10_000 };
 const FRAME_LIMIT = { max: 30, windowMs: 10_000 };
 
+const CLOSE_LEFT = 4001;
 const CLOSE_BANNED = 4003;
 const CLOSE_REPLACED = 4008;
 const CLOSE_FLOOD = 4029;
@@ -151,6 +156,7 @@ export class CampusRoom extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.retentionMs = (Number(env.CHAT_RETENTION_HOURS) || DEFAULT_RETENTION_HOURS) * 3_600_000;
+    this.dmRetentionMs = (Number(env.CHAT_DM_RETENTION_HOURS) || DEFAULT_DM_RETENTION_HOURS) * 3_600_000;
     // In memory only: windows are seconds long, so losing them on hibernation is harmless.
     this.sendTimes = new Map();
     this.frameTimes = new Map();
@@ -158,7 +164,18 @@ export class CampusRoom extends DurableObject {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL, login TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL
+        user_id INTEGER NOT NULL, login TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL,
+        to_id INTEGER, to_login TEXT -- NULL for the shared room, set for direct messages
+      );
+      CREATE INDEX IF NOT EXISTS messages_from_to ON messages (user_id, to_id);
+      CREATE INDEX IF NOT EXISTS messages_to_from ON messages (to_id, user_id);
+      -- People who joined the chat and have not left; only they can receive direct messages.
+      CREATE TABLE IF NOT EXISTS members (
+        user_id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, last_seen INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS dm_reads (
+        user_id INTEGER NOT NULL, peer_id INTEGER NOT NULL, last_id INTEGER NOT NULL,
+        PRIMARY KEY (user_id, peer_id)
       );
       CREATE INDEX IF NOT EXISTS messages_ts ON messages (ts);
       CREATE TABLE IF NOT EXISTS blocks (
@@ -169,6 +186,7 @@ export class CampusRoom extends DurableObject {
       CREATE TABLE IF NOT EXISTS reports (
         message_id INTEGER NOT NULL, reporter_id INTEGER NOT NULL, reporter_login TEXT NOT NULL,
         author_id INTEGER NOT NULL, author_login TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL,
+        is_dm INTEGER NOT NULL,
         PRIMARY KEY (message_id, reporter_id)
       );
       CREATE TABLE IF NOT EXISTS bans (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL);
@@ -184,6 +202,9 @@ export class CampusRoom extends DurableObject {
 
     const mine = this.socketsOf(id.user_id);
     mine.sort((a, b) => a.deserializeAttachment().since - b.deserializeAttachment().since);
+    this.sql.exec("INSERT OR REPLACE INTO members VALUES (?, ?, ?)", id.user_id, id.login, Date.now());
+    await this.scheduleCleanup();
+
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server, [`user:${id.user_id}`]);
     server.serializeAttachment({ user_id: id.user_id, login: id.login, since: Date.now() });
@@ -195,7 +216,9 @@ export class CampusRoom extends DurableObject {
       online: this.onlineLogins(),
       messages: this.historyFor(id.user_id),
       blocked: this.blockedLogins(id.user_id),
+      threads: this.threadsFor(id.user_id),
       retention_hours: this.retentionMs / 3_600_000,
+      dm_retention_hours: this.dmRetentionMs / 3_600_000,
       max_chars: MAX_BODY_CHARS,
     });
     if (mine.length === 0) {
@@ -227,7 +250,14 @@ export class CampusRoom extends DurableObject {
 
     switch (msg?.type) {
       case "send":
+      case "dm":
         return this.onSend(ws, me, msg);
+      case "open":
+        return this.onOpen(ws, me, msg);
+      case "read":
+        return this.onRead(me, msg);
+      case "leave":
+        return this.onLeave(me);
       case "block":
       case "unblock":
         return this.onBlock(ws, me, msg);
@@ -241,13 +271,32 @@ export class CampusRoom extends DurableObject {
   async onSend(ws, me, msg) {
     const body = cleanBody(msg.body);
     if (!body) return send(ws, { type: "error", code: "empty" });
-    if ([...body].length > MAX_BODY_CHARS) return send(ws, { type: "error", code: "too_long" });
-    if (!allow(this.sendTimes, me.user_id, SEND_LIMIT)) return send(ws, { type: "error", code: "rate_limited" });
+    if ([...body].length > MAX_BODY_CHARS) return send(ws, { type: "error", code: "too_long", login: msg.type === "dm" ? normalizeLogin(msg.login) : undefined });
+
+    let to = null;
+    if (msg.type === "dm") {
+      const login = normalizeLogin(msg.login);
+      if (login === me.login) return send(ws, { type: "error", code: "self", login });
+      const id = this.memberID(login);
+      if (!id) return send(ws, { type: "error", code: "not_member", login });
+      if (this.hasBlocked(me.user_id, id)) return send(ws, { type: "error", code: "you_blocked", login });
+      to = { id, login };
+    }
+    if (!allow(this.sendTimes, me.user_id, SEND_LIMIT)) return send(ws, { type: "error", code: "rate_limited", login: to?.login });
 
     const ts = Date.now();
     const { id } = this.sql
-      .exec("INSERT INTO messages (user_id, login, body, ts) VALUES (?, ?, ?, ?) RETURNING id", me.user_id, me.login, body, ts)
+      .exec("INSERT INTO messages (user_id, login, body, ts, to_id, to_login) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", me.user_id, me.login, body, ts, to?.id ?? null, to?.login ?? null)
       .one();
+    if (to) {
+      // A blocked sender gets the same echo as anyone else, so blocks are not revealed.
+      const event = { type: "dm", message: { id, login: me.login, to: to.login, body, ts } };
+      for (const s of this.socketsOf(me.user_id)) send(s, event);
+      if (!this.hasBlocked(to.id, me.user_id)) {
+        for (const s of this.socketsOf(to.id)) send(s, event);
+      }
+      return this.scheduleCleanup();
+    }
     const blockers = new Set(
       this.sql.exec("SELECT blocker_id FROM blocks WHERE blocked_id = ?", me.user_id).toArray().map((r) => r.blocker_id),
     );
@@ -255,33 +304,70 @@ export class CampusRoom extends DurableObject {
     await this.scheduleCleanup();
   }
 
+  onOpen(ws, me, msg) {
+    const login = normalizeLogin(msg.login);
+    const peer = login === me.login ? 0 : this.findUser(login, me.user_id);
+    send(ws, {
+      type: "thread",
+      login,
+      member: Boolean(peer && this.memberID(login)),
+      messages: peer && !this.hasBlocked(me.user_id, peer) ? this.threadMessages(me.user_id, peer) : [],
+    });
+  }
+
+  onRead(me, msg) {
+    const login = normalizeLogin(msg.login);
+    const peer = this.findUser(login, me.user_id);
+    if (!peer) return;
+    // Only a message that peer really sent can be marked, so a client cannot mark future ones read.
+    const row = this.sql
+      .exec("SELECT MAX(id) AS id FROM messages WHERE to_id = ? AND user_id = ? AND id <= ?", me.user_id, peer, Number(msg.message_id) || 0)
+      .one();
+    if (row.id === null) return;
+    this.sql.exec(
+      "INSERT INTO dm_reads VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET last_id = MAX(last_id, excluded.last_id)",
+      me.user_id, peer, row.id,
+    );
+    for (const s of this.socketsOf(me.user_id)) send(s, { type: "read", login });
+  }
+
+  // Leaving removes the member, so nobody can start or continue a direct conversation with them.
+  onLeave(me) {
+    this.sql.exec("DELETE FROM members WHERE user_id = ?", me.user_id);
+    for (const s of this.socketsOf(me.user_id)) closeQuietly(s, CLOSE_LEFT, "left");
+  }
+
   onBlock(ws, me, msg) {
-    const login = String(msg.login || "").trim().toLowerCase();
+    const login = normalizeLogin(msg.login);
     if (msg.type === "unblock") {
       this.sql.exec("DELETE FROM blocks WHERE blocker_id = ? AND blocked_login = ?", me.user_id, login);
     } else {
       if (login === me.login) return send(ws, { type: "error", code: "self" });
-      const target = this.findUser(login);
+      const target = this.findUser(login, me.user_id);
       if (!target) return send(ws, { type: "error", code: "unknown_user" });
       const { n } = this.sql.exec("SELECT COUNT(*) AS n FROM blocks WHERE blocker_id = ?", me.user_id).one();
       if (n >= MAX_BLOCKS_PER_USER) return send(ws, { type: "error", code: "too_many_blocks" });
       this.sql.exec("INSERT OR REPLACE INTO blocks VALUES (?, ?, ?)", me.user_id, target, login);
     }
     // Every open session of this user gets the refiltered history.
-    const update = { type: "history", messages: this.historyFor(me.user_id), blocked: this.blockedLogins(me.user_id) };
+    const update = this.historyEvent(me.user_id);
     for (const s of this.socketsOf(me.user_id)) send(s, update);
     send(ws, { type: "ok", action: msg.type, login });
   }
 
   async onReport(ws, me, msg) {
     const row = this.sql
-      .exec("SELECT id, user_id, login, body FROM messages WHERE id = ? AND ts > ?", Number(msg.message_id) || 0, Date.now() - this.retentionMs)
+      .exec(
+        `SELECT id, user_id, login, body, to_id FROM messages WHERE id = ?
+         AND ((to_id IS NULL AND ts > ?) OR ((to_id = ? OR user_id = ?) AND ts > ?))`,
+        Number(msg.message_id) || 0, Date.now() - this.retentionMs, me.user_id, me.user_id, Date.now() - this.dmRetentionMs,
+      )
       .toArray()[0];
     if (!row) return send(ws, { type: "error", code: "unknown_message" });
     if (row.user_id === me.user_id) return send(ws, { type: "error", code: "self" });
     this.sql.exec(
-      "INSERT OR IGNORE INTO reports VALUES (?, ?, ?, ?, ?, ?, ?)",
-      row.id, me.user_id, me.login, row.user_id, row.login, row.body, Date.now(),
+      "INSERT OR IGNORE INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      row.id, me.user_id, me.login, row.user_id, row.login, row.body, Date.now(), row.to_id === null ? 0 : 1,
     );
     send(ws, { type: "ok", action: "report", login: row.login });
     await this.scheduleCleanup();
@@ -305,20 +391,36 @@ export class CampusRoom extends DurableObject {
 
   async alarm() {
     const now = Date.now();
-    this.sql.exec("DELETE FROM messages WHERE ts <= ?", now - this.retentionMs);
+    this.sql.exec("DELETE FROM messages WHERE to_id IS NULL AND ts <= ?", now - this.retentionMs);
+    this.sql.exec("DELETE FROM messages WHERE to_id IS NOT NULL AND ts <= ?", now - this.dmRetentionMs);
+    this.sql.exec("DELETE FROM dm_reads WHERE last_id < (SELECT COALESCE(MIN(id), 9e15) FROM messages)");
+    for (const s of this.openSockets()) {
+      this.sql.exec("UPDATE members SET last_seen = ? WHERE user_id = ?", now, s.deserializeAttachment().user_id);
+    }
+    this.sql.exec("DELETE FROM members WHERE last_seen <= ?", now - MEMBER_RETENTION_MS);
     this.sql.exec("DELETE FROM reports WHERE ts <= ?", now - REPORT_RETENTION_MS);
     this.sql.exec("DELETE FROM bans WHERE until <= ?", now);
     await this.scheduleCleanup();
   }
 
   async scheduleCleanup() {
-    if ((await this.ctx.storage.getAlarm()) !== null) return;
-    const { m } = this.sql.exec("SELECT MIN(ts) AS m FROM messages").one();
-    const { r } = this.sql.exec("SELECT MIN(ts) AS r FROM reports").one();
+    const oldest = this.sql.exec(`SELECT
+      (SELECT MIN(ts) FROM messages WHERE to_id IS NULL) AS room,
+      (SELECT MIN(ts) FROM messages WHERE to_id IS NOT NULL) AS dm,
+      (SELECT MIN(ts) FROM reports) AS report,
+      (SELECT MIN(last_seen) FROM members) AS member,
+      (SELECT MIN(until) FROM bans) AS ban`).one();
     const due = [];
-    if (m !== null) due.push(m + this.retentionMs);
-    if (r !== null) due.push(r + REPORT_RETENTION_MS);
-    if (due.length) await this.ctx.storage.setAlarm(Math.min(...due));
+    if (oldest.room !== null) due.push(oldest.room + this.retentionMs);
+    if (oldest.dm !== null) due.push(oldest.dm + this.dmRetentionMs);
+    if (oldest.report !== null) due.push(oldest.report + REPORT_RETENTION_MS);
+    if (oldest.member !== null) due.push(oldest.member + MEMBER_RETENTION_MS);
+    if (oldest.ban !== null) due.push(oldest.ban);
+    if (!due.length) return;
+    // An alarm may already be set for something that expires later; the earliest one wins.
+    const next = Math.min(...due);
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || next < current) await this.ctx.storage.setAlarm(next);
   }
 
   // --- Moderation RPC, called only by handleChatAdmin ---
@@ -327,14 +429,12 @@ export class CampusRoom extends DurableObject {
     return this.sql.exec("SELECT * FROM reports WHERE ts > ? ORDER BY ts DESC LIMIT 200", Date.now() - REPORT_RETENTION_MS).toArray();
   }
 
-  ban(userID, until) {
+  async ban(userID, until) {
     this.sql.exec("INSERT OR REPLACE INTO bans VALUES (?, ?)", userID, until);
     this.sql.exec("DELETE FROM messages WHERE user_id = ?", userID);
     for (const s of this.socketsOf(userID)) closeQuietly(s, CLOSE_BANNED, "banned");
-    for (const s of this.openSockets()) {
-      const { user_id: viewer } = s.deserializeAttachment();
-      send(s, { type: "history", messages: this.historyFor(viewer), blocked: this.blockedLogins(viewer) });
-    }
+    for (const s of this.openSockets()) send(s, this.historyEvent(s.deserializeAttachment().user_id));
+    await this.scheduleCleanup();
   }
 
   unban(userID) {
@@ -343,11 +443,55 @@ export class CampusRoom extends DurableObject {
 
   // --- Helpers ---
 
+  historyEvent(userID) {
+    return {
+      type: "history",
+      messages: this.historyFor(userID),
+      blocked: this.blockedLogins(userID),
+      threads: this.threadsFor(userID),
+    };
+  }
+
+  threadsFor(userID) {
+    return this.sql
+      .exec(
+        `SELECT login, MAX(ts) AS ts, SUM(unread) AS unread FROM (
+           SELECT to_id AS peer, to_login AS login, ts, 0 AS unread FROM messages WHERE user_id = ?1 AND to_id IS NOT NULL
+           UNION ALL
+           SELECT m.user_id, m.login, m.ts, m.id > COALESCE(r.last_id, 0) FROM messages m
+           LEFT JOIN dm_reads r ON r.user_id = ?1 AND r.peer_id = m.user_id WHERE m.to_id = ?1
+         ) WHERE ts > ?2 AND peer NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?1)
+         GROUP BY peer ORDER BY ts DESC LIMIT ?3`,
+        userID, Date.now() - this.dmRetentionMs, MAX_THREADS,
+      )
+      .toArray();
+  }
+
+  threadMessages(userID, peerID) {
+    return this.sql
+      .exec(
+        `SELECT id, login, to_login AS "to", body, ts FROM messages
+         WHERE ts > ?3 AND ((user_id = ?1 AND to_id = ?2) OR (user_id = ?2 AND to_id = ?1))
+         ORDER BY id DESC LIMIT ?4`,
+        userID, peerID, Date.now() - this.dmRetentionMs, HISTORY_LIMIT,
+      )
+      .toArray()
+      .reverse();
+  }
+
+  memberID(login) {
+    return this.sql.exec("SELECT user_id FROM members WHERE login = ?", login).toArray()[0]?.user_id;
+  }
+
+  hasBlocked(blockerID, blockedID) {
+    return this.sql.exec("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", blockerID, blockedID).toArray().length > 0;
+  }
+
   historyFor(userID) {
     return this.sql
       .exec(
         `SELECT id, login, body, ts FROM messages
-         WHERE ts > ? AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+         WHERE to_id IS NULL AND ts > ? AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
          ORDER BY id DESC LIMIT ?`,
         Date.now() - this.retentionMs, userID, HISTORY_LIMIT,
       )
@@ -360,12 +504,15 @@ export class CampusRoom extends DurableObject {
       .toArray().map((r) => r.blocked_login);
   }
 
-  findUser(login) {
-    for (const s of this.openSockets()) {
-      const a = s.deserializeAttachment();
-      if (a.login === login) return a.user_id;
-    }
-    return this.sql.exec("SELECT user_id FROM messages WHERE login = ? ORDER BY id DESC LIMIT 1", login).toArray()[0]?.user_id;
+  // Resolves a login to a member, or to someone who left but whose messages viewerID can still see.
+  findUser(login, viewerID) {
+    return this.memberID(login) ?? this.sql
+      .exec(
+        `SELECT user_id AS id FROM messages WHERE login = ?1 AND (to_id IS NULL OR to_id = ?2)
+         UNION ALL SELECT to_id FROM messages WHERE to_login = ?1 AND user_id = ?2 LIMIT 1`,
+        login, viewerID,
+      )
+      .toArray()[0]?.id;
   }
 
   openSockets(tag) {
@@ -401,6 +548,10 @@ export function cleanBody(input) {
     .replace(/\p{C}/gu, "")
     .replace(/(\p{M}{2})\p{M}+/gu, "$1")
     .trim();
+}
+
+function normalizeLogin(v) {
+  return typeof v === "string" ? v.trim().toLowerCase() : "";
 }
 
 function allow(times, key, { max, windowMs }) {

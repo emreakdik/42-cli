@@ -1,10 +1,11 @@
 // End-to-end chat tests against a local `wrangler dev` and a mock 42 API: node --test worker/test/
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -41,7 +42,7 @@ async function startWorker(apiPort, extraVars = []) {
   };
   for (let i = 0; i < 200; i++) {
     try {
-      if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return { port, stop };
+      if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return { port, stop, state };
     } catch {}
     await sleep(150);
   }
@@ -90,7 +91,7 @@ let api, main, short;
 before(async () => {
   api = await startMock42();
   const apiPort = api.address().port;
-  [main, short] = await Promise.all([startWorker(apiPort), startWorker(apiPort, ["CHAT_RETENTION_HOURS:0.0006"])]);
+  [main, short] = await Promise.all([startWorker(apiPort), startWorker(apiPort, ["CHAT_RETENTION_HOURS:0.0006", "CHAT_DM_RETENTION_HOURS:0.0012"])]);
 });
 after(async () => {
   await Promise.all([main?.stop(), short?.stop()]);
@@ -152,7 +153,7 @@ describe("campus chat", { concurrency: true }, () => {
     b.send({ type: "send", body: "one" });
     await a.next("message");
     a.send({ type: "block", login: "BOB" });
-    assert.deepEqual(await a.next("history"), { type: "history", messages: [], blocked: ["bob"] });
+    assert.deepEqual(await a.next("history"), { type: "history", messages: [], blocked: ["bob"], threads: [] });
     b.send({ type: "send", body: "two" });
     await b.next("message");
     await b.next("message");
@@ -205,6 +206,78 @@ describe("campus chat", { concurrency: true }, () => {
     assert.equal(all[3].ws.readyState, WebSocket.OPEN);
   });
 
+  test("direct messages stay private, wait for offline members and track unread", async () => {
+    const a = connect(main.port, "alice:1:70");
+    const b = connect(main.port, "bob:3:70");
+    const c = connect(main.port, "carol:4:70");
+    await Promise.all([a, b, c].map((x) => x.next("welcome")));
+    a.send({ type: "dm", login: "Bob", body: "psst" });
+    const { message } = await b.next("dm");
+    assert.deepEqual([message.login, message.to, message.body], ["alice", "bob", "psst"]);
+    await a.next("dm");
+
+    // Carol can neither read, open nor report it.
+    c.send({ type: "report", message_id: message.id });
+    assert.equal((await c.next("error")).code, "unknown_message");
+    c.send({ type: "open", login: "bob" });
+    assert.deepEqual(await c.next("thread"), { type: "thread", login: "bob", member: true, messages: [] });
+    assert.equal(c.queue.some((m) => JSON.stringify(m).includes("psst")), false);
+    const spy = connect(main.port, "carol:4:70");
+    const seen = await spy.next("welcome");
+    assert.deepEqual([seen.messages, seen.threads], [[], []]);
+
+    // Offline delivery with an unread count, cleared by "read".
+    b.ws.close();
+    await a.next("leave");
+    a.send({ type: "dm", login: "bob", body: "later" });
+    await a.next("dm");
+    const b2 = connect(main.port, "bob:3:70");
+    const [thread] = (await b2.next("welcome")).threads;
+    assert.deepEqual([thread.login, thread.unread], ["alice", 2]);
+    b2.send({ type: "open", login: "alice" });
+    const opened = await b2.next("thread");
+    assert.deepEqual(opened.messages.map((m) => m.body), ["psst", "later"]);
+    b2.send({ type: "read", login: "alice", message_id: 1e12 });
+    assert.equal((await b2.next("read")).login, "alice");
+    const b3 = connect(main.port, "bob:3:70");
+    assert.equal((await b3.next("welcome")).threads[0].unread, 0);
+    a.send({ type: "dm", login: "bob", body: "new" });
+    await b3.next("dm");
+    const b4 = connect(main.port, "bob:3:70");
+    assert.equal((await b4.next("welcome")).threads[0].unread, 1);
+
+    b3.send({ type: "report", message_id: message.id });
+    await b3.next("ok");
+    const res = await fetch(`http://127.0.0.1:${main.port}/chat/admin/reports?campus_id=70`, { headers: { Authorization: `Bearer ${ADMIN}` } });
+    assert.equal((await res.json()).reports[0].is_dm, 1);
+  });
+
+  test("direct messages respect membership and blocks", async () => {
+    const a = connect(main.port, "alice:1:80");
+    const b = connect(main.port, "bob:3:80");
+    const other = connect(main.port, "zed:5:81");
+    await Promise.all([a, b, other].map((x) => x.next("welcome")));
+    for (const [login, code] of [["zed", "not_member"], ["alice", "self"]]) {
+      a.send({ type: "dm", login, body: "x" });
+      assert.equal((await a.next("error")).code, code);
+    }
+
+    b.send({ type: "block", login: "alice" });
+    await b.next("ok");
+    a.send({ type: "dm", login: "bob", body: "hidden" });
+    assert.equal((await a.next("dm")).message.body, "hidden");
+    b.send({ type: "open", login: "alice" });
+    assert.deepEqual((await b.next("thread")).messages, []);
+    assert.equal(b.queue.some((m) => m.type === "dm"), false);
+    b.send({ type: "dm", login: "alice", body: "x" });
+    assert.equal((await b.next("error")).code, "you_blocked");
+
+    b.send({ type: "leave" });
+    assert.equal(await b.closed, 4001);
+    a.send({ type: "dm", login: "bob", body: "gone?" });
+    assert.deepEqual(await a.next("error"), { type: "error", code: "not_member", login: "bob" });
+  });
+
   test("messages expire after the retention window", async () => {
     const a = connect(short.port, "alice:1:60");
     await a.next("welcome");
@@ -212,8 +285,27 @@ describe("campus chat", { concurrency: true }, () => {
     await a.next("message");
     const early = connect(short.port, "bob:3:60");
     assert.equal((await early.next("welcome")).messages.length, 1);
+    a.send({ type: "dm", login: "bob", body: "longer" });
+    await a.next("dm");
     await sleep(2600);
-    const late = connect(short.port, "carol:4:60");
-    assert.equal((await late.next("welcome")).messages.length, 0);
+    const late = connect(short.port, "bob:3:60");
+    const mid = await late.next("welcome");
+    assert.deepEqual([mid.messages.length, mid.threads.length], [0, 1]);
+    await sleep(2200);
+    const last = connect(short.port, "bob:3:60");
+    assert.equal((await last.next("welcome")).threads.length, 0);
+
+    // Expired rows must be gone from storage too, not just filtered out of replies.
+    const files = readdirSync(short.state, { recursive: true }).filter((f) => f.includes("CampusRoom") && f.endsWith(".sqlite"));
+    let checked = 0;
+    for (const f of files) {
+      const db = new DatabaseSync(join(short.state, f), { readOnly: true });
+      if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'messages'").get()) {
+        assert.equal(db.prepare("SELECT COUNT(*) AS n FROM messages").get().n, 0);
+        checked++;
+      }
+      db.close();
+    }
+    assert.equal(checked, 1);
   });
 });

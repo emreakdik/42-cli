@@ -470,7 +470,7 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusErr = false
 		return m, nil
 
-	case chatConnectedMsg, chatEventMsg, chatRetryMsg, chatSendFailedMsg:
+	case chatConnectedMsg, chatEventMsg, chatRetryMsg, chatSendFailedMsg, chatLeftMsg:
 		return m.handleChatMsg(msg)
 
 	case tea.KeyMsg:
@@ -667,6 +667,18 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return m, nil
+		case "c":
+			if m.activeTab == tabCluster && !m.showHelp {
+				if cell, ok := m.selectedClusterSeat(); ok && cell.Location != nil && cell.Location.User.Login != "" {
+					login := cell.Location.User.Login
+					if m.me != nil && strings.EqualFold(login, m.me.Login) {
+						m.setStatus(chatErrorText("self", login), true)
+						return m, nil
+					}
+					return m.openChatWith(login)
+				}
+			}
+			return m, nil
 		case "/":
 			if m.activeTab == tabProjects || m.activeTab == tabEvents {
 				m.showHelp = false
@@ -857,6 +869,8 @@ func (m *DashboardModel) openActiveItemInBrowser() {
 		target = "https://profile.intra.42.fr"
 		if sel, ok := m.selectedChatMessage(); ok {
 			target += "/users/" + url.PathEscape(sel.Login)
+		} else if m.chat.view != "" {
+			target += "/users/" + url.PathEscape(m.chat.view)
 		}
 	default:
 		target = "https://profile.intra.42.fr"
@@ -952,13 +966,24 @@ func (m DashboardModel) View() string {
 	return strings.Join(all, "\n")
 }
 
+// ChatStart selects whether the dashboard opens on the Chat tab, and with which conversation.
+type ChatStart struct {
+	Open  bool
+	Login string // empty for the campus room
+}
+
 // RunDashboard launches the interactive full-screen TUI dashboard, optionally on the Chat tab.
-func RunDashboard(ctx context.Context, client *api.Client, chatService ChatService, startOnChat bool) error {
+func RunDashboard(ctx context.Context, client *api.Client, chatService ChatService, start ChatStart) error {
 	ds := NewDataSource(client)
 	ds.Chat = chatService
 	model := NewDashboardModel(ctx, ds)
-	if startOnChat {
-		model, model.initCmd = model.switchTab(tabChat)
+	switch {
+	case start.Open:
+		model, model.initCmd = model.openChatWith(start.Login)
+	case chatService != nil && chatService.Joined():
+		// Members connect right away, so waiting direct messages show up on the tab badge.
+		model.chat.joined = true
+		model, model.initCmd = model.connectChat()
 	}
 	final, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
 	if dm, ok := final.(DashboardModel); ok && dm.chat.session != nil {

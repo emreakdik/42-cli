@@ -196,10 +196,16 @@ func TestChatReconnectsOnlyAfterTransientErrors(t *testing.T) {
 
 func TestChatLeave(t *testing.T) {
 	h, svc := onlineHarness(t)
+	prev := chatLeaveGrace
+	chatLeaveGrace = 0
+	defer func() { chatLeaveGrace = prev }()
 	h.runes("/leave")
-	h.key(tea.KeyEnter)
-	if svc.joined || !svc.session.closed || h.m.chat.session != nil {
+	h.update(h.key(tea.KeyEnter)())
+	if svc.joined || !svc.session.closed || h.m.chat.session != nil || h.m.statusErr {
 		t.Fatal("/leave should close the session and forget the opt-in")
+	}
+	if len(svc.session.sent) != 1 || svc.session.sent[0].Type != "leave" {
+		t.Fatalf("server was not told: %+v", svc.session.sent)
 	}
 }
 
@@ -234,9 +240,116 @@ func TestChatRenderStaysInBounds(t *testing.T) {
 		h.key(tea.KeyPgUp)
 	}
 	check("browsing")
+	for i := 0; i < 20; i++ {
+		h.event(chat.Event{Type: "dm", Message: chat.Message{ID: int64(100 + i), Login: fmt.Sprintf("averylongpeerlogin%02d", i), To: "yuakdik", Body: "x", TS: h.m.now().UnixMilli()}})
+	}
+	check("many threads")
 	if !strings.Contains(h.m.View(), "▌") {
 		t.Error("selected message is not visible")
 	}
 	h.m.chat.joined = false
 	check("intro")
+}
+
+func (h *chatHarness) dm(id int64, from, to, body string) tea.Cmd {
+	cmd := h.m.applyChatEvent(chat.Event{Type: "dm", Message: chat.Message{ID: id, Login: from, To: to, Body: body, TS: h.m.now().UnixMilli()}})
+	return cmd
+}
+
+func TestDirectMessageFlow(t *testing.T) {
+	h, svc := onlineHarness(t)
+	sess := svc.session
+
+	// A message for a closed conversation only raises unread counts and never enters the room.
+	if cmd := h.dm(10, "ada", "yuakdik", "gizli"); cmd != nil {
+		t.Fatal("must not be marked read while hidden")
+	}
+	if h.m.chatUnreadTotal() != 1 || strings.Contains(h.m.View(), "gizli") {
+		t.Fatal("hidden DM should be unread and not shown in the room")
+	}
+
+	h.runes("room draft")
+	h.key(tea.KeyCtrlN)() // -> ada
+	if h.m.chat.view != "ada" || h.m.chat.input != "" {
+		t.Fatalf("view=%q input=%q", h.m.chat.view, h.m.chat.input)
+	}
+	h.event(chat.Event{Type: "thread", Login: "ada", Member: true, Messages: []chat.Message{{ID: 10, Login: "ada", To: "yuakdik", Body: "gizli", TS: h.m.now().UnixMilli()}}})
+	if h.m.chatUnreadTotal() != 0 || !strings.Contains(h.m.View(), "gizli") {
+		t.Fatal("opening should show the DM and clear unread")
+	}
+	if cmd := h.dm(11, "ada", "yuakdik", "2"); cmd == nil {
+		t.Fatal("a DM in the open view should be marked read")
+	}
+
+	h.runes("cevap")
+	h.key(tea.KeyEnter)()
+	last := sess.sent[len(sess.sent)-1]
+	if last != (chat.Command{Type: "dm", Login: "ada", Body: "cevap"}) {
+		t.Fatalf("sent %+v", last)
+	}
+
+	// Refused text returns to its own conversation, even after switching away.
+	h.key(tea.KeyCtrlP)
+	if h.m.chat.view != "" || h.m.chat.input != "room draft" {
+		t.Fatalf("view=%q input=%q", h.m.chat.view, h.m.chat.input)
+	}
+	h.event(chat.Event{Type: "error", Code: "rate_limited", Login: "ada"})
+	if h.m.chat.input != "room draft" {
+		t.Fatal("DM text leaked into the room input")
+	}
+	h.key(tea.KeyCtrlN)
+	if h.m.chat.input != "cevap" {
+		t.Fatalf("draft lost: %q", h.m.chat.input)
+	}
+
+	// Room messages count as unread while a DM is open; blocking the open peer returns to the room.
+	h.event(chat.Event{Type: "message", Message: chat.Message{ID: 12, Login: "bob", Body: "hey", TS: h.m.now().UnixMilli()}})
+	if h.m.chat.unread != 1 {
+		t.Fatal("room message should be unread behind a DM")
+	}
+	h.event(chat.Event{Type: "history", Blocked: []string{"ada"}})
+	if h.m.chat.view != "" || h.m.chat.unread != 0 {
+		t.Fatal("blocking the open peer should return to the room")
+	}
+}
+
+func TestClusterShortcutOpensDirectMessage(t *testing.T) {
+	h, svc := onlineHarness(t)
+	h.key(tea.KeyTab)
+	h.update(h.runes("5")())
+	target := ""
+	for ri, row := range h.m.clusterGrids[h.m.clusterIdx].Seats {
+		for si, cell := range row {
+			if cell.Location != nil && cell.Location.User.Login != "yuakdik" {
+				h.m.clusterRowCursor, h.m.clusterSeatCursor = ri, si
+				target = cell.Location.User.Login
+			}
+		}
+	}
+	if target == "" {
+		t.Fatal("fixture has no other student")
+	}
+	cmd := h.runes("c")
+	if h.m.activeTab != tabChat || h.m.chat.view != strings.ToLower(target) || cmd == nil {
+		t.Fatalf("tab=%d view=%q", h.m.activeTab, h.m.chat.view)
+	}
+	cmd()
+	if last := svc.session.sent[len(svc.session.sent)-1]; last.Type != "open" {
+		t.Fatalf("sent %+v", last)
+	}
+}
+
+func TestDirectMessageTargetSurvivesOptIn(t *testing.T) {
+	svc := &fakeChatService{session: &fakeChatSession{}}
+	h := newChatHarness(t, svc)
+	h.m, _ = h.m.openChatWith("Bob")
+	h.update(h.key(tea.KeyEnter)())
+	h.event(chat.Event{Type: "welcome", Login: "yuakdik", MaxChars: 500})
+	if h.m.chat.view != "bob" {
+		t.Fatalf("view=%q", h.m.chat.view)
+	}
+	h.event(chat.Event{Type: "thread", Login: "bob", Member: false})
+	if !h.m.statusErr {
+		t.Fatal("should warn that bob does not use chat")
+	}
 }

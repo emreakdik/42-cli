@@ -16,6 +16,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/i18n"
+	"github.com/emreakdik/42-cli/internal/tui"
 )
 
 type peerFlags struct {
@@ -159,7 +160,11 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 		return nil
 	}
 
-	return runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
+	chatLogin, err := runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
+	if err != nil || chatLogin == "" {
+		return err
+	}
+	return runDashboardAt(parentCtx, opts, tui.ChatStart{Open: true, Login: chatLogin})
 }
 
 func resolvePeerProject(ctx context.Context, client *api.Client, me *api.User, campusID int, query string) (id int, name, slug string, isSolo bool, maxPeople int, err error) {

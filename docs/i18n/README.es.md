@@ -53,7 +53,7 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 
 - **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 6 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus, mapa de clusters en vivo y chat del campus.
 - **Mapa de clusters en vivo (`intra cluster`):** Mira quién está conectado y en qué puesto de tu campus. Se adapta automáticamente al tamaño de tu terminal, resalta tu puesto y a tus amigos, muestra tarjetas detalladas con `Enter` y abre perfiles en Intra con `o`.
-- **Chat del campus (`intra chat`):** Una sala opcional por campus, con bloqueo y denuncia integrados. Los mensajes se borran a las 24 horas y no están cifrados de extremo a extremo. Requiere inicio de sesión con un clic.
+- **Chat del campus y mensajes privados (`intra chat`):** Una sala opcional por campus y mensajes uno a uno, con bloqueo y denuncia integrados. Pulsa `c` sobre un estudiante en el mapa de clusters o en el buscador de compañeros para escribirle; lo recibirá si también se ha unido al chat. Los mensajes de la sala se borran a las 24 horas y los privados a los 7 días. Nada está cifrado de extremo a extremo. Requiere inicio de sesión con un clic.
 - **Buscador de compañeros (`intra peers`):** ¿Buscas equipo para un proyecto grupal? Lista a los estudiantes de tu campus inscritos en el mismo proyecto que siguen buscando equipo o tienen un equipo abierto — mostrando primero a quienes están sentados ahora en el cluster. Pulsa `Enter` para ver el perfil o `o` para abrirlo en Intra.
 - **Proyectos, Holy Graph y Norma 42 (`intra project`, `intra norm`):** Consulta tus proyectos activos, descubre qué sigue en tu anillo del Holy Graph (`42next` y `42cursus`), clona repositorios Vogsphere, abre enunciados y el PDF oficial de la Norma 42.
 - **Planificador visual de slots y evaluaciones (`intra slot`, `intra eval`):** Abre o cierra slots en una cuadrícula interactiva de 7 días — o usa atajos como `intra slot open +1h 2h` — y clona repos de evaluación en un paso.
@@ -69,6 +69,7 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 intra                           # Iniciar el panel TUI interactivo de 6 pestañas
 intra dashboard                 # Comando explícito (alias: ui, tui)
 intra chat                      # Abrir la sala de chat del campus
+intra chat <login>              # Escribir a un estudiante de tu campus
 ```
 
 ### Mapa de clusters
@@ -148,6 +149,7 @@ Flags globales disponibles en todos los comandos: `--no-cache` · `--json` · `-
 | `m` / `Home` | Ir directo a tu puesto en la pestaña Clusters |
 | `/` · `f` · `h` | Buscar (Proyectos/Eventos) · Filtrar proyectos · Historial de evals |
 | `Enter` | Ver perfil (Clusters/Peers) o inscribirse/cancelar evento |
+| `c` · `Ctrl+N` / `Ctrl+P` | Escribir al estudiante seleccionado (Clusters/Peers/Chat) · Chat siguiente / anterior (Chat) |
 | `o` | Abrir perfil, proyecto, evento o estudiante en tu navegador |
 | `r` | Actualizar la vista actual |
 | `?` · `q` | Ayuda · Salir |
