@@ -90,29 +90,34 @@ func storeNeedsLogin(store *config.Store) bool {
 	return false
 }
 
-func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions, start tui.ChatStart) error {
-	if needsLogin() {
-		accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
-		fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
-		if err := runAuthLogin(cmd.Context(), &loginFlags{}, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
-			if errors.Is(err, ErrSetupCanceled) {
-				muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
-				fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
-				return nil
-			}
-			return err
-		}
+func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
+	if ok, err := ensureLoggedIn(cmd); !ok {
+		return err
 	}
-	return runDashboardAt(cmd.Context(), opts, start)
-}
-
-func runDashboardAt(ctx context.Context, opts *rootOptions, start tui.ChatStart) error {
-	client, provider, err := buildAPIClientWithTokens(opts)
+	client, err := buildAPIClient(opts)
 	if err != nil {
 		return err
 	}
 	defer pauseGlobalSpinner()()
-	return tui.RunDashboard(ctx, client, newChatService(provider), start)
+	return tui.RunDashboard(cmd.Context(), client)
+}
+
+// ensureLoggedIn runs the login flow if needed. It returns false if the user canceled or it failed.
+func ensureLoggedIn(cmd *cobra.Command) (bool, error) {
+	if !needsLogin() {
+		return true, nil
+	}
+	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
+	if err := runAuthLogin(cmd.Context(), &loginFlags{}, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+		if errors.Is(err, ErrSetupCanceled) {
+			muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+			fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func newRootCmd(opts *rootOptions) *cobra.Command {
@@ -145,7 +150,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() && (opts == nil || !opts.jsonOut) {
-				return runInteractiveDashboard(cmd, opts, tui.ChatStart{})
+				return runInteractiveDashboard(cmd, opts)
 			}
 			return cmd.Help()
 		},
@@ -210,7 +215,7 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			return runInteractiveDashboard(cmd, opts, tui.ChatStart{})
+			return runInteractiveDashboard(cmd, opts)
 		},
 	}
 }

@@ -18,6 +18,7 @@ const MAX_FRAME_CHARS = 4096;
 const MAX_SOCKETS_PER_USER = 3;
 const MAX_BLOCKS_PER_USER = 500;
 const MAX_THREADS = 50;
+const PREVIEW_CHARS = 120;
 const MAX_PROJECTS = 60;
 const ACTIVE_STATUSES = new Set(["in_progress", "searching_a_group", "creating_group", "waiting_for_correction"]);
 
@@ -201,7 +202,8 @@ export class CampusRoom extends DurableObject {
       CREATE INDEX IF NOT EXISTS messages_to_from ON messages (to_id, user_id);
       -- People who joined the chat and have not left; only they can receive direct messages.
       CREATE TABLE IF NOT EXISTS members (
-        user_id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, last_seen INTEGER NOT NULL
+        user_id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE, last_seen INTEGER NOT NULL,
+        campus_read INTEGER NOT NULL DEFAULT 0 -- last campus room message seen
       );
       CREATE TABLE IF NOT EXISTS dm_reads (
         user_id INTEGER NOT NULL, peer_id INTEGER NOT NULL, last_id INTEGER NOT NULL,
@@ -232,7 +234,13 @@ export class CampusRoom extends DurableObject {
 
     const mine = this.socketsOf(id.user_id);
     mine.sort((a, b) => a.deserializeAttachment().since - b.deserializeAttachment().since);
-    this.sql.exec("INSERT OR REPLACE INTO members VALUES (?, ?, ?)", id.user_id, id.login, Date.now());
+    // Someone joining for the first time starts with nothing unread.
+    this.sql.exec(
+      `INSERT OR REPLACE INTO members (user_id, login, last_seen, campus_read) VALUES (?1, ?2, ?3, COALESCE(
+         (SELECT campus_read FROM members WHERE user_id = ?1),
+         (SELECT MAX(id) FROM messages WHERE to_id IS NULL AND room = ''), 0))`,
+      id.user_id, id.login, Date.now(),
+    );
     this.syncProjects(id.user_id, id.projects || []);
     await this.scheduleCleanup();
 
@@ -246,6 +254,7 @@ export class CampusRoom extends DurableObject {
       campus: id.campus_name,
       online: this.onlineLogins(),
       messages: this.historyFor(id.user_id),
+      campus_read: this.campusRead(id.user_id),
       blocked: this.blockedLogins(id.user_id),
       threads: this.threadsFor(id.user_id),
       rooms: this.roomsFor(id.user_id, id.login),
@@ -291,7 +300,8 @@ export class CampusRoom extends DurableObject {
       case "open":
         return this.onOpen(ws, me, msg);
       case "read":
-        return msg.room ? this.onReadRoom(me, msg) : this.onRead(me, msg);
+        if (msg.room) return this.onReadRoom(me, msg);
+        return msg.login ? this.onRead(me, msg) : this.onReadCampus(me, msg);
       case "leave":
         return this.onLeave(me);
       case "block":
@@ -382,6 +392,19 @@ export class CampusRoom extends DurableObject {
     if (!room || id === null) return;
     this.sql.exec("UPDATE projects SET last_read = MAX(last_read, ?) WHERE user_id = ? AND slug = ?", id, me.user_id, room);
     for (const s of this.socketsOf(me.user_id)) send(s, { type: "read", room });
+  }
+
+  onReadCampus(me, msg) {
+    const { id } = this.sql
+      .exec("SELECT MAX(id) AS id FROM messages WHERE to_id IS NULL AND room = '' AND id <= ?", Number(msg.message_id) || 0)
+      .one();
+    if (id === null) return;
+    this.sql.exec("UPDATE members SET campus_read = MAX(campus_read, ?) WHERE user_id = ?", id, me.user_id);
+    for (const s of this.socketsOf(me.user_id)) send(s, { type: "read", id });
+  }
+
+  campusRead(userID) {
+    return this.sql.exec("SELECT campus_read FROM members WHERE user_id = ?", userID).toArray()[0]?.campus_read ?? 0;
   }
 
   sendRooms(me) {
@@ -569,6 +592,7 @@ export class CampusRoom extends DurableObject {
     return {
       type: "history",
       messages: this.historyFor(userID),
+      campus_read: this.campusRead(userID),
       blocked: this.blockedLogins(userID),
       threads: this.threadsFor(userID),
       rooms: this.roomsFor(userID, login),
@@ -609,6 +633,7 @@ export class CampusRoom extends DurableObject {
           active: r.active === 1,
           joined: r.joined === 1,
           unread: unread.length,
+          last: r.joined ? this.lastInRoom(userID, r.slug) : undefined,
           mentioned: unread.some((m) => mention.test(m.body)),
         };
       });
@@ -628,19 +653,33 @@ export class CampusRoom extends DurableObject {
       .toArray().map((r) => r.login);
   }
 
+  lastInRoom(userID, room) {
+    return this.sql
+      .exec(
+        `SELECT id, login, substr(body, 1, ?) AS body, ts FROM messages WHERE room = ? AND ts > ?
+         AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?) ORDER BY id DESC LIMIT 1`,
+        PREVIEW_CHARS, room, Date.now() - this.dmRetentionMs, userID,
+      )
+      .toArray()[0];
+  }
+
+  // Lists a user's conversations with their latest message, newest first.
   threadsFor(userID) {
     return this.sql
       .exec(
-        `SELECT login, MAX(ts) AS ts, SUM(unread) AS unread FROM (
-           SELECT to_id AS peer, to_login AS login, ts, 0 AS unread FROM messages WHERE user_id = ?1 AND to_id IS NOT NULL
+        // SQLite takes the plain columns from the row that holds MAX(id).
+        `SELECT login, MAX(id) AS id, author, substr(body, 1, ?4) AS body, ts, SUM(unread) AS unread FROM (
+           SELECT to_id AS peer, to_login AS login, id, login AS author, body, ts, 0 AS unread
+           FROM messages WHERE user_id = ?1 AND to_id IS NOT NULL
            UNION ALL
-           SELECT m.user_id, m.login, m.ts, m.id > COALESCE(r.last_id, 0) FROM messages m
+           SELECT m.user_id, m.login, m.id, m.login, m.body, m.ts, m.id > COALESCE(r.last_id, 0) FROM messages m
            LEFT JOIN dm_reads r ON r.user_id = ?1 AND r.peer_id = m.user_id WHERE m.to_id = ?1
          ) WHERE ts > ?2 AND peer NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?1)
-         GROUP BY peer ORDER BY ts DESC LIMIT ?3`,
-        userID, Date.now() - this.dmRetentionMs, MAX_THREADS,
+         GROUP BY peer ORDER BY 2 DESC LIMIT ?3`,
+        userID, Date.now() - this.dmRetentionMs, MAX_THREADS, PREVIEW_CHARS,
       )
-      .toArray();
+      .toArray()
+      .map((t) => ({ login: t.login, unread: t.unread, last: { id: t.id, login: t.author, body: t.body, ts: t.ts } }));
   }
 
   threadMessages(userID, peerID) {

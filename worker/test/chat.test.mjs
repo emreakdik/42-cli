@@ -153,7 +153,7 @@ describe("campus chat", { concurrency: true }, () => {
     b.send({ type: "send", body: "one" });
     await a.next("message");
     a.send({ type: "block", login: "BOB" });
-    assert.deepEqual(await a.next("history"), { type: "history", messages: [], blocked: ["bob"], threads: [], rooms: [] });
+    assert.deepEqual(await a.next("history"), { type: "history", messages: [], campus_read: 0, blocked: ["bob"], threads: [], rooms: [] });
     b.send({ type: "send", body: "two" });
     await b.next("message");
     await b.next("message");
@@ -382,6 +382,42 @@ describe("campus chat", { concurrency: true }, () => {
     assert.deepEqual((await b3.next("welcome")).rooms.map((r) => r.slug), ["libft"]);
     b3.send({ type: "send", room: "minishell", body: "x" });
     assert.equal((await b3.next("error")).code, "not_in_room");
+  });
+
+  test("the chat list gets last messages and a lasting campus read position", async () => {
+    const a = connect(main.port, "alice:1:120::minishell");
+    await a.next("welcome");
+    a.send({ type: "send", body: "before bob" });
+    await a.next("message");
+    const b = connect(main.port, "bob:3:120::minishell");
+    const first = await b.next("welcome");
+    assert.equal(first.campus_read, first.messages.at(-1).id); // nothing unread for a new member
+
+    for (const x of [a, b]) { x.send({ type: "join", room: "minishell" }); await x.next("room"); }
+    a.send({ type: "send", room: "minishell", body: "in the room" });
+    a.send({ type: "dm", login: "bob", body: "x".repeat(300) });
+    a.send({ type: "send", body: "one" });
+    a.send({ type: "send", body: "two" });
+    const [one] = [(await b.next("message")), (await b.next("message"))].map((m) => m.message).filter((m) => !m.room);
+    await b.next("dm");
+    b.send({ type: "dm", login: "alice", body: "answer" });
+    await b.next("dm");
+    await a.next("dm");
+    b.send({ type: "read", message_id: one.id });
+    assert.deepEqual(await b.next("read"), { type: "read", id: one.id });
+
+    const again = await connect(main.port, "bob:3:120::minishell").next("welcome");
+    assert.equal(again.campus_read, one.id);
+    assert.deepEqual(again.messages.map((m) => m.body), ["before bob", "one", "two"]);
+    const [thread] = again.threads;
+    assert.deepEqual([thread.login, thread.unread, thread.last.login, thread.last.body], ["alice", 1, "bob", "answer"]);
+    assert.deepEqual([again.rooms[0].last.login, again.rooms[0].last.body], ["alice", "in the room"]);
+    b.send({ type: "dm", login: "alice", body: "x".repeat(300) });
+    await b.next("dm");
+    const long = await connect(main.port, "bob:3:120::minishell").next("welcome");
+    assert.equal(long.threads[0].last.body.length, 120);
+    b.send({ type: "block", login: "alice" });
+    assert.equal((await b.next("history")).rooms[0].last, undefined);
   });
 
   test("messages expire after the retention window", async () => {

@@ -51,9 +51,9 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 
 ## Lo más destacado
 
-- **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 6 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus, mapa de clusters en vivo y chat del campus.
+- **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 5 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus y mapa de clusters en vivo.
 - **Mapa de clusters en vivo (`intra cluster`):** Mira quién está conectado y en qué puesto de tu campus. Se adapta automáticamente al tamaño de tu terminal, resalta tu puesto y a tus amigos, muestra tarjetas detalladas con `Enter` y abre perfiles en Intra con `o`.
-- **Chat del campus y mensajes privados (`intra chat`):** Una sala opcional por campus mensajes uno a uno y salas para los proyectos en los que estás inscrito, con bloqueo y denuncia integrados. Pulsa `c` sobre un estudiante en el mapa de clusters o en el buscador de compañeros para escribirle; lo recibirá si también se ha unido al chat. Pulsa `c` sobre un proyecto (o `p` en el buscador de compañeros) para abrir su sala. Los mensajes de la sala del campus se borran a las 24 horas; los de salas de proyecto y los privados, a los 7 días. Nada está cifrado de extremo a extremo. Requiere inicio de sesión con un clic.
+- **Chat del campus y mensajes privados (`intra chat`):** Una sala opcional por campus, mensajes uno a uno y salas para los proyectos en los que estás inscrito, con bloqueo y denuncia integrados. Pulsa `c` sobre un estudiante en `intra cluster` o `intra peers` para escribirle; lo recibirá si también se ha unido al chat. Pulsa `p` en el buscador de compañeros para abrir la sala del proyecto. Los mensajes de la sala del campus se borran a las 24 horas; los de salas de proyecto y los privados, a los 7 días. Nada está cifrado de extremo a extremo. Requiere inicio de sesión con un clic.
 - **Buscador de compañeros (`intra peers`):** ¿Buscas equipo para un proyecto grupal? Lista a los estudiantes de tu campus inscritos en el mismo proyecto que siguen buscando equipo o tienen un equipo abierto — mostrando primero a quienes están sentados ahora en el cluster. Pulsa `Enter` para ver el perfil o `o` para abrirlo en Intra.
 - **Proyectos, Holy Graph y Norma 42 (`intra project`, `intra norm`):** Consulta tus proyectos activos, descubre qué sigue en tu anillo del Holy Graph (`42next` y `42cursus`), clona repositorios Vogsphere, abre enunciados y el PDF oficial de la Norma 42.
 - **Planificador visual de slots y evaluaciones (`intra slot`, `intra eval`):** Abre o cierra slots en una cuadrícula interactiva de 7 días — o usa atajos como `intra slot open +1h 2h` — y clona repos de evaluación en un paso.
@@ -66,9 +66,9 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 
 ### Panel TUI
 ```bash
-intra                           # Iniciar el panel TUI interactivo de 6 pestañas
+intra                           # Iniciar el panel TUI interactivo de 5 pestañas
 intra dashboard                 # Comando explícito (alias: ui, tui)
-intra chat                      # Abrir la sala de chat del campus
+intra chat                      # Abrir tus chats
 intra chat <login>              # Escribir a un estudiante de tu campus
 intra chat -p minishell         # Abrir la sala de un proyecto en el que estás inscrito
 ```
@@ -143,15 +143,15 @@ Flags globales disponibles en todos los comandos: `--no-cache` · `--json` · `-
 
 | Tecla | Acción |
 | :--- | :--- |
-| `Tab` / `1`–`6` | Cambiar entre Perfil, Proyectos, Evals & Slots, Eventos, Clusters y Chat |
+| `Tab` / `1`–`5` | Cambiar entre Perfil, Proyectos, Evals & Slots, Eventos y Clusters |
 | `↑` `↓` `←` `→` / `h` `j` `k` `l` | Navegar listas, desplazar o moverse por la cuadrícula del cluster |
 | `PgUp` / `PgDn` / `[` `]` | Cambiar de sub-cluster en la pestaña Clusters |
 | `z` / `+` `-` | Cambiar densidad del cluster (`auto`, `normal`, `compact`, `mini`, `micro`) |
 | `m` / `Home` | Ir directo a tu puesto en la pestaña Clusters |
 | `/` · `f` · `h` | Buscar (Proyectos/Eventos) · Filtrar proyectos · Historial de evals |
 | `Enter` | Ver perfil (Clusters/Peers) o inscribirse/cancelar evento |
-| `c` | Escribir al estudiante seleccionado (Clusters/Peers) o abrir la sala del proyecto seleccionado (Proyectos) |
-| `Esc` | Chat: lista de chats. Escribe para buscar una persona o un proyecto; desbloquear y salir también están aquí |
+| `c` | Escribir al estudiante seleccionado (`intra cluster`, `intra peers`) |
+| `Esc` | Chat: volver a la lista de chats, donde al escribir buscas una persona o un proyecto. Desbloquear y salir están al final |
 | `↑` → `Enter` | Chat: elegir un mensaje y escribir a su autor, bloquear, denunciar o borrar el tuyo. Escribe `@login` para mencionar a alguien |
 | `o` | Abrir perfil, proyecto, evento o estudiante en tu navegador |
 | `r` | Actualizar la vista actual |

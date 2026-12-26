@@ -274,7 +274,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 	if err != nil || chatLogin == "" {
 		return err
 	}
-	return runDashboardAt(parentCtx, opts, tui.ChatStart{Open: true, Login: chatLogin})
+	return runChat(parentCtx, opts, tui.ChatStart{Login: chatLogin})
 }
 
 type seatRenderState struct {

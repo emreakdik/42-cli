@@ -26,18 +26,30 @@ func newChatCmd(opts *rootOptions) *cobra.Command {
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			start := tui.ChatStart{Open: true, Project: project}
+			start := tui.ChatStart{Project: project}
 			if len(args) > 0 && project != "" {
 				return &UserError{Message: i18n.T("chat.err.login_or_project")}
 			}
 			if len(args) > 0 {
 				start.Login = strings.TrimPrefix(args[0], "@")
 			}
-			return runInteractiveDashboard(cmd, opts, start)
+			if ok, err := ensureLoggedIn(cmd); !ok {
+				return err
+			}
+			return runChat(cmd.Context(), opts, start)
 		},
 	}
 	cmd.Flags().StringVarP(&project, "project", "p", "", i18n.T("chat.flag.project"))
 	return cmd
+}
+
+func runChat(ctx context.Context, opts *rootOptions, start tui.ChatStart) error {
+	_, provider, err := buildAPIClientWithTokens(opts)
+	if err != nil {
+		return err
+	}
+	defer pauseGlobalSpinner()()
+	return tui.RunChat(ctx, newChatService(provider), start)
 }
 
 // chatService adapts chat.Client and the saved opt-in flag to tui.ChatService.

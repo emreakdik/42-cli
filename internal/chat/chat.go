@@ -62,9 +62,9 @@ type Message struct {
 
 // Thread summarizes a direct conversation.
 type Thread struct {
-	Login  string `json:"login"`
-	TS     int64  `json:"ts"`
-	Unread int    `json:"unread"`
+	Login  string  `json:"login"`
+	Unread int     `json:"unread"`
+	Last   Message `json:"last"`
 }
 
 // Time returns the server timestamp in local time.
@@ -72,12 +72,13 @@ func (m Message) Time() time.Time { return time.UnixMilli(m.TS) }
 
 // Room is a project room the user may enter. Unread and Mentioned are only set for joined rooms.
 type Room struct {
-	Slug      string `json:"slug"`
-	Name      string `json:"name"`
-	Active    bool   `json:"active"`
-	Joined    bool   `json:"joined"`
-	Unread    int    `json:"unread"`
-	Mentioned bool   `json:"mentioned"`
+	Slug      string  `json:"slug"`
+	Name      string  `json:"name"`
+	Active    bool    `json:"active"`
+	Joined    bool    `json:"joined"`
+	Unread    int     `json:"unread"`
+	Mentioned bool    `json:"mentioned"`
+	Last      Message `json:"last"`
 }
 
 // RoomSlug maps a 42 project slug to its room, which the classic and "42next" versions share.
@@ -101,6 +102,7 @@ type Event struct {
 	Online         []string  `json:"online"`
 	Messages       []Message `json:"messages"`
 	Blocked        []string  `json:"blocked"`
+	CampusRead     int64     `json:"campus_read"`
 	Threads        []Thread  `json:"threads"`
 	Room           string    `json:"room"`
 	Rooms          []Room    `json:"rooms"`
@@ -286,11 +288,13 @@ func (e *Event) clean() {
 	}
 	for i := range e.Threads {
 		e.Threads[i].Login = Clean(e.Threads[i].Login)
+		e.Threads[i].Last.clean()
 	}
 	e.Room = Clean(e.Room)
 	for i := range e.Rooms {
 		e.Rooms[i].Slug = Clean(e.Rooms[i].Slug)
 		e.Rooms[i].Name = Clean(e.Rooms[i].Name)
+		e.Rooms[i].Last.clean()
 	}
 	for _, list := range [][]string{e.Online, e.Blocked, e.Members} {
 		for i := range list {

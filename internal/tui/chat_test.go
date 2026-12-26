@@ -42,12 +42,12 @@ func (f *fakeChatService) Connect(context.Context) (ChatSession, error) {
 
 type chatHarness struct {
 	t *testing.T
-	m DashboardModel
+	m ChatModel
 }
 
 func (h *chatHarness) update(msg tea.Msg) tea.Cmd {
 	next, cmd := h.m.Update(msg)
-	h.m = next.(DashboardModel)
+	h.m = next.(ChatModel)
 	return cmd
 }
 
@@ -57,33 +57,32 @@ func (h *chatHarness) runes(s string) tea.Cmd {
 }
 func (h *chatHarness) event(ev chat.Event) { h.update(chatEventMsg{gen: h.m.chat.gen, event: ev}) }
 
-func newChatHarness(t *testing.T, svc *fakeChatService) *chatHarness {
-	ds, now := sampleDashboardFixture()
-	ds.Chat = svc
-	m := NewDashboardModel(context.Background(), ds)
+func newChatHarness(t *testing.T, svc *fakeChatService, start ChatStart) *chatHarness {
+	now := time.Date(2026, 7, 20, 14, 30, 0, 0, time.UTC)
+	m := NewChatModel(context.Background(), svc, start)
 	m.now = func() time.Time { return now }
-	h := &chatHarness{t: t, m: m}
-	h.update(m.loadProfileCmd()())
-	return h
+	m.openURL = func(string) error { return nil }
+	return &chatHarness{t: t, m: m}
 }
 
 func onlineHarness(t *testing.T) (*chatHarness, *fakeChatService) {
 	svc := &fakeChatService{joined: true, session: &fakeChatSession{}}
-	h := newChatHarness(t, svc)
-	h.update(h.runes("6")())
+	h := newChatHarness(t, svc, ChatStart{})
+	h.update(h.m.Init()())
 	ts := h.m.now().UnixMilli()
 	h.event(chat.Event{
 		Type: "welcome", Login: "yuakdik", Campus: "Kocaeli", Online: []string{"bob", "yuakdik"}, RetentionHours: 24, MaxChars: 500,
 		Messages: []chat.Message{{ID: 1, Login: "yuakdik", Body: "mine", TS: ts}, {ID: 2, Login: "bob", Body: "selam 6q?", TS: ts}},
 	})
+	h.key(tea.KeyEnter) // the campus room is the only conversation
 	return h, svc
 }
 
 func TestChatRequiresOptInBeforeConnecting(t *testing.T) {
 	svc := &fakeChatService{session: &fakeChatSession{}}
-	h := newChatHarness(t, svc)
-	if cmd := h.runes("6"); cmd != nil || h.m.activeTab != tabChat {
-		t.Fatal("opening the tab must not connect before opt-in")
+	h := newChatHarness(t, svc, ChatStart{})
+	if h.m.Init() != nil {
+		t.Fatal("opening the chat must not connect before opt-in")
 	}
 	if !strings.Contains(h.m.View(), "24 hours") {
 		t.Error("privacy notice missing")
@@ -103,7 +102,7 @@ func TestChatTypingSendsAndDoesNotTriggerShortcuts(t *testing.T) {
 	h.runes("q1?")
 	h.key(tea.KeySpace)
 	h.runes("a\x1b[2J\nb")
-	if h.m.quitting || h.m.activeTab != tabChat || h.m.chat.input != "q1? a[2J b" {
+	if h.m.quitting || h.m.chat.input != "q1? a[2J b" {
 		t.Fatalf("typing leaked into shortcuts: input=%q", h.m.chat.input)
 	}
 	h.key(tea.KeyEnter)()
@@ -114,11 +113,11 @@ func TestChatTypingSendsAndDoesNotTriggerShortcuts(t *testing.T) {
 	if h.m.chat.input != "q1? a[2J b" || !h.m.statusErr {
 		t.Fatal("rate-limited text should be restored to the input")
 	}
-	// "/" searches as in the other tabs, so a command typed out of habit is never posted.
+	// "/" searches as in the rest of intra, so a command typed out of habit is never posted.
 	h.key(tea.KeyCtrlU)
 	h.runes("/")
 	h.runes("dm bob gizli")
-	if cmd := h.key(tea.KeyEnter); cmd != nil || h.m.chat.menu.kind != chatMenuChats || h.m.chat.input != "" {
+	if cmd := h.key(tea.KeyEnter); cmd != nil || !h.m.chat.home || h.m.chat.input != "" {
 		t.Fatal("a command must not be posted to the room")
 	}
 }
@@ -170,42 +169,94 @@ func TestChatInputEditing(t *testing.T) {
 	}
 }
 
+// find searches the chat list and opens the first match.
+func (h *chatHarness) find(query string) tea.Cmd {
+	h.key(tea.KeyEsc)
+	h.key(tea.KeyEsc)
+	h.runes(query)
+	return h.key(tea.KeyEnter)
+}
+
+func TestChatListIsTheHomeScreen(t *testing.T) {
+	svc := &fakeChatService{joined: true, session: &fakeChatSession{}}
+	h := newChatHarness(t, svc, ChatStart{})
+	h.update(h.m.Init()())
+	now := h.m.now()
+	at := func(ago time.Duration) int64 { return now.Add(-ago).UnixMilli() }
+	h.event(chat.Event{
+		Type: "welcome", Login: "yuakdik", Campus: "Kocaeli", Online: []string{"ada", "bob", "yuakdik"}, CampusRead: 1,
+		Messages: []chat.Message{{ID: 1, Login: "ada", Body: "okundu", TS: at(3 * time.Hour)}, {ID: 2, Login: "bob", Body: "kampuse gelen?", TS: at(2 * time.Hour)}},
+		Threads:  []chat.Thread{{Login: "ada", Last: chat.Message{ID: 9, Login: "yuakdik", Body: "tamamdir", TS: at(24 * time.Hour)}}},
+		Rooms: []chat.Room{
+			{Slug: "minishell", Joined: true, Unread: 2, Mentioned: true, Last: chat.Message{ID: 8, Login: "bob", Body: "parser bitti", TS: at(time.Hour)}},
+			{Slug: "push_swap", Active: true}, {Slug: "libft"},
+		},
+	})
+	v := h.m.View()
+	order := []string{"#minishell", "bob: parser bitti", "(2) @", "Campus room", "bob: kampuse gelen?", "(1)", "@ada ●", "You: tamamdir", "yesterday", "Rooms you can join", "#push_swap", "Other", "Leave #minishell", "Leave campus chat"}
+	pos := 0
+	for _, want := range order {
+		i := strings.Index(v[pos:], want)
+		if i < 0 {
+			t.Fatalf("%q missing or out of order:\n%s", want, v)
+		}
+		pos += i
+	}
+	if strings.Contains(v, "libft") || strings.Contains(v, "@bob") {
+		t.Fatalf("finished projects and strangers belong to the search:\n%s", v)
+	}
+
+	// The cursor stays on its conversation while new messages reorder the list.
+	h.key(tea.KeyDown)
+	h.key(tea.KeyDown)
+	if !strings.Contains(h.m.View(), "› @ada") {
+		t.Fatalf("cursor:\n%s", h.m.View())
+	}
+	h.event(chat.Event{Type: "message", Message: chat.Message{ID: 11, Login: "bob", Body: "yeni", TS: at(0)}})
+	if v := h.m.View(); !strings.Contains(v, "› @ada") || !strings.Contains(v, "bob: yeni") || !strings.Contains(v, "(2)") {
+		t.Fatalf("list after a message:\n%s", v)
+	}
+	h.key(tea.KeyEnter)()
+	if h.m.chat.home || h.m.chat.view != "ada" {
+		t.Fatalf("home=%v view=%q", h.m.chat.home, h.m.chat.view)
+	}
+	if v := h.m.View(); !strings.Contains(v, "Esc (4) @") {
+		t.Fatalf("unread elsewhere missing:\n%s", v)
+	}
+	h.key(tea.KeyEsc)
+	if !h.m.chat.home || !strings.Contains(h.m.View(), "› @ada") {
+		t.Fatal("Esc should return to the list, on the conversation just left")
+	}
+	if h.key(tea.KeyEsc); h.m.quitting || !h.m.chat.home {
+		t.Fatal("Esc on the list must not quit")
+	}
+
+	// Letters search here, so q does not quit either.
+	h.runes("q")
+	if h.m.quitting || h.m.chat.query != "q" {
+		t.Fatalf("query=%q", h.m.chat.query)
+	}
+}
+
 func TestChatListFindsAndOpensConversations(t *testing.T) {
 	h, svc := onlineHarness(t)
 	h.event(chat.Event{Type: "rooms", Rooms: []chat.Room{{Slug: "libft", Name: "Libft", Joined: true}, {Slug: "push_swap", Name: "Push Swap"}}})
-	h.dm(10, "ada", "yuakdik", "selam")
 	h.runes("taslak")
-
-	// Esc then Enter goes straight to the unread conversation.
-	h.key(tea.KeyEsc)
-	if v := h.m.View(); !strings.Contains(v, "› @ada (1)") || !strings.Contains(v, "@bob ●") {
-		t.Fatalf("list:\n%s", v)
-	}
-	h.key(tea.KeyEnter)()
-	if h.m.chat.view != "ada" || h.m.chat.input != "" {
-		t.Fatalf("view=%q input=%q", h.m.chat.view, h.m.chat.input)
-	}
-	for query, view := range map[string]string{"push sw": "#push_swap", "#libft": "#libft", "bob": "bob", "@Zed": "zed", "campus": ""} {
-		h.key(tea.KeyEsc)
-		h.runes(query)
-		h.key(tea.KeyEnter)
-		if h.m.chat.view != view {
-			t.Fatalf("%q opened %q, want %q", query, h.m.chat.view, view)
+	for _, tc := range [][2]string{{"push sw", "#push_swap"}, {"#libft", "#libft"}, {"bob", "bob"}, {"@Zed", "zed"}, {"/bob", "bob"}, {"campus room", ""}} {
+		h.find(tc[0])
+		if h.m.chat.home || h.m.chat.view != tc[1] {
+			t.Fatalf("%q opened %q, want %q", tc[0], h.m.chat.view, tc[1])
 		}
 	}
 	if h.m.chat.input != "taslak" {
 		t.Fatalf("draft lost: %q", h.m.chat.input)
 	}
 
-	// A project the user is not registered for has no entry.
-	h.key(tea.KeyEsc)
-	h.runes("#minishell")
-	if cmd := h.key(tea.KeyEnter); cmd != nil || h.m.chat.view != "" {
-		t.Fatal("an unknown room must not open")
-	}
-	h.key(tea.KeyEsc)
-	if h.m.chat.menu.kind != chatMenuNone || h.m.chat.input != "taslak" {
-		t.Fatal("Esc should close the list and keep the draft")
+	// Neither an unregistered project nor yourself has an entry.
+	for _, query := range []string{"#minishell", "yuakdik"} {
+		if cmd := h.find(query); cmd != nil || !h.m.chat.home {
+			t.Fatalf("%q must not open anything", query)
+		}
 	}
 
 	// Someone coming online must not shift the entry under the cursor.
@@ -218,11 +269,48 @@ func TestChatListFindsAndOpensConversations(t *testing.T) {
 	}
 
 	h.event(chat.Event{Type: "history", Blocked: []string{"bob"}})
-	h.key(tea.KeyEsc)
-	h.runes("unblock")
-	h.key(tea.KeyEnter)()
+	if !h.m.chat.home {
+		t.Fatal("blocking the open peer should return to the list")
+	}
+	h.find("unblock")()
 	if last := svc.session.sent[len(svc.session.sent)-1]; last != (chat.Command{Type: "unblock", Login: "bob"}) {
 		t.Fatalf("sent %+v", last)
+	}
+}
+
+func TestChatReadsAreSentTogether(t *testing.T) {
+	h, svc := onlineHarness(t)
+	say := func(id int64) {
+		h.event(chat.Event{Type: "message", Message: chat.Message{ID: id, Login: "bob", Body: "x", TS: h.m.now().UnixMilli()}})
+	}
+	for id := int64(3); id < 50; id++ {
+		say(id)
+	}
+	if len(svc.session.sent) != 0 || len(h.m.unreadCampusMessages()) != 0 {
+		t.Fatalf("sent=%d unread=%d", len(svc.session.sent), len(h.m.unreadCampusMessages()))
+	}
+	h.update(chatReadMsg{gen: h.m.chat.gen - 1}) // from an older connection
+	if h.m.chat.reads == nil {
+		t.Fatal("an old timer must not drop pending reads")
+	}
+	h.update(h.update(chatReadMsg{gen: h.m.chat.gen})())
+	if want := []chat.Command{{Type: "read", MessageID: 49}}; fmt.Sprint(svc.session.sent) != fmt.Sprint(want) {
+		t.Fatalf("sent %+v", svc.session.sent)
+	}
+	say(50)
+	if len(h.m.chat.reads) != 1 {
+		t.Fatal("later messages need a new timer")
+	}
+
+	// Another terminal of the same user reading the room clears it here too.
+	h.key(tea.KeyEsc)
+	say(51)
+	if n := len(h.m.unreadCampusMessages()); n != 1 {
+		t.Fatalf("unread=%d", n)
+	}
+	h.event(chat.Event{Type: "read", ID: 51})
+	if n := len(h.m.unreadCampusMessages()); n != 0 {
+		t.Fatalf("unread=%d", n)
 	}
 }
 
@@ -268,14 +356,11 @@ func TestChatBlockAndReportNeedConfirmation(t *testing.T) {
 
 func TestChatUnreadPresenceAndRetention(t *testing.T) {
 	h, _ := onlineHarness(t)
-	h.key(tea.KeyTab)
-	if h.m.activeTab != tabProfile {
-		t.Fatal("Tab should leave the chat while typing")
-	}
+	h.find("ada")
 	later := h.m.now().Add(25 * time.Hour)
 	h.m.now = func() time.Time { return later }
 	h.event(chat.Event{Type: "message", Message: chat.Message{ID: 3, Login: "bob", Body: "hey", TS: later.UnixMilli()}})
-	if h.m.chat.unread != 1 || !strings.Contains(h.m.View(), "(1)") {
+	if len(h.m.unreadCampusMessages()) != 1 || !strings.Contains(h.m.View(), "(1)") {
 		t.Fatal("unread badge missing")
 	}
 	if len(h.m.chat.messages) != 1 {
@@ -286,9 +371,9 @@ func TestChatUnreadPresenceAndRetention(t *testing.T) {
 	if got := strings.Join(h.m.chat.online, ","); got != "ada,yuakdik" {
 		t.Fatalf("online=%s", got)
 	}
-	h.runes("6")
-	if h.m.chat.unread != 0 {
-		t.Fatal("opening the tab should clear unread")
+	h.find("campus room")
+	if h.m.chat.view != "" || len(h.m.unreadCampusMessages()) != 0 {
+		t.Fatal("returning to the campus room should clear unread")
 	}
 }
 
@@ -360,7 +445,6 @@ func TestChatRenderStaysInBounds(t *testing.T) {
 			}
 		}
 	}
-	h.m.chat.unread = 120
 	h.runes(strings.Repeat("uzun mesaj ", 40))
 	check("typing")
 	for i := 0; i < 150; i++ {
@@ -394,8 +478,16 @@ func TestChatRenderStaysInBounds(t *testing.T) {
 	h.m, _ = h.m.showChatView("#a-very-long-project-00")
 	check("many rooms")
 	h.key(tea.KeyEsc)
-	h.key(tea.KeyUp)
 	check("chat list")
+	h.key(tea.KeyEsc)
+	h.key(tea.KeyEnd)
+	check("end of the chat list")
+	if !strings.Contains(h.m.View(), "› Leave campus chat") {
+		t.Error("cursor is not visible at the end of the list")
+	}
+	h.key(tea.KeyEnter)
+	check("leave question")
+	h.key(tea.KeyEsc)
 	h.runes(strings.Repeat("日本", 40))
 	check("chat list without matches")
 	h.key(tea.KeyEsc)
@@ -408,6 +500,11 @@ func (h *chatHarness) dm(id int64, from, to, body string) tea.Cmd {
 	return cmd
 }
 
+func (h *chatHarness) unread() int {
+	n, _ := h.m.chatUnreadElsewhere()
+	return n
+}
+
 func TestDirectMessageFlow(t *testing.T) {
 	h, svc := onlineHarness(t)
 	sess := svc.session
@@ -416,20 +513,20 @@ func TestDirectMessageFlow(t *testing.T) {
 	if cmd := h.dm(10, "ada", "yuakdik", "gizli"); cmd != nil {
 		t.Fatal("must not be marked read while hidden")
 	}
-	if h.m.chatUnreadTotal() != 1 || strings.Contains(h.m.View(), "gizli") {
+	if h.unread() != 1 || strings.Contains(h.m.View(), "gizli") {
 		t.Fatal("hidden DM should be unread and not shown in the room")
 	}
 
 	h.runes("room draft")
-	h.key(tea.KeyCtrlN)() // -> ada
+	h.find("ada")()
 	if h.m.chat.view != "ada" || h.m.chat.input != "" {
 		t.Fatalf("view=%q input=%q", h.m.chat.view, h.m.chat.input)
 	}
 	h.event(chat.Event{Type: "thread", Login: "ada", Member: true, Messages: []chat.Message{{ID: 10, Login: "ada", To: "yuakdik", Body: "gizli", TS: h.m.now().UnixMilli()}}})
-	if h.m.chatUnreadTotal() != 0 || !strings.Contains(h.m.View(), "gizli") {
+	if h.unread() != 0 || !strings.Contains(h.m.View(), "gizli") {
 		t.Fatal("opening should show the DM and clear unread")
 	}
-	if cmd := h.dm(11, "ada", "yuakdik", "2"); cmd == nil {
+	if h.dm(11, "ada", "yuakdik", "2"); h.m.chat.reads["ada"] != 11 {
 		t.Fatal("a DM in the open view should be marked read")
 	}
 
@@ -441,7 +538,7 @@ func TestDirectMessageFlow(t *testing.T) {
 	}
 
 	// Refused text returns to its own conversation, even after switching away.
-	h.key(tea.KeyCtrlP)
+	h.find("campus room")
 	if h.m.chat.view != "" || h.m.chat.input != "room draft" {
 		t.Fatalf("view=%q input=%q", h.m.chat.view, h.m.chat.input)
 	}
@@ -449,52 +546,21 @@ func TestDirectMessageFlow(t *testing.T) {
 	if h.m.chat.input != "room draft" {
 		t.Fatal("DM text leaked into the room input")
 	}
-	h.key(tea.KeyCtrlN)
+	h.find("ada")
 	if h.m.chat.input != "cevap" {
 		t.Fatalf("draft lost: %q", h.m.chat.input)
 	}
 
-	// Room messages count as unread while a DM is open; blocking the open peer returns to the room.
+	// Room messages count as unread while a DM is open.
 	h.event(chat.Event{Type: "message", Message: chat.Message{ID: 12, Login: "bob", Body: "hey", TS: h.m.now().UnixMilli()}})
-	if h.m.chat.unread != 1 {
+	if len(h.m.unreadCampusMessages()) != 1 {
 		t.Fatal("room message should be unread behind a DM")
-	}
-	h.event(chat.Event{Type: "history", Blocked: []string{"ada"}})
-	if h.m.chat.view != "" || h.m.chat.unread != 0 {
-		t.Fatal("blocking the open peer should return to the room")
-	}
-}
-
-func TestClusterShortcutOpensDirectMessage(t *testing.T) {
-	h, svc := onlineHarness(t)
-	h.key(tea.KeyTab)
-	h.update(h.runes("5")())
-	target := ""
-	for ri, row := range h.m.clusterGrids[h.m.clusterIdx].Seats {
-		for si, cell := range row {
-			if cell.Location != nil && cell.Location.User.Login != "yuakdik" {
-				h.m.clusterRowCursor, h.m.clusterSeatCursor = ri, si
-				target = cell.Location.User.Login
-			}
-		}
-	}
-	if target == "" {
-		t.Fatal("fixture has no other student")
-	}
-	cmd := h.runes("c")
-	if h.m.activeTab != tabChat || h.m.chat.view != strings.ToLower(target) || cmd == nil {
-		t.Fatalf("tab=%d view=%q", h.m.activeTab, h.m.chat.view)
-	}
-	cmd()
-	if last := svc.session.sent[len(svc.session.sent)-1]; last.Type != "open" {
-		t.Fatalf("sent %+v", last)
 	}
 }
 
 func TestDirectMessageTargetSurvivesOptIn(t *testing.T) {
 	svc := &fakeChatService{session: &fakeChatSession{}}
-	h := newChatHarness(t, svc)
-	h.m, _ = h.m.openChatWith("Bob")
+	h := newChatHarness(t, svc, ChatStart{Login: "Bob"})
 	h.update(h.key(tea.KeyEnter)())
 	h.event(chat.Event{Type: "welcome", Login: "yuakdik", MaxChars: 500})
 	if h.m.chat.view != "bob" {
@@ -533,7 +599,7 @@ func TestChatDeleteOwnMessage(t *testing.T) {
 
 func TestChatMentionBadgeAndDeletion(t *testing.T) {
 	h, _ := onlineHarness(t)
-	h.key(tea.KeyTab)
+	h.m, _ = h.m.showChatView("ada") // so the campus room is in the background
 	say := func(id int64, body string) {
 		h.event(chat.Event{Type: "message", Message: chat.Message{ID: id, Login: "bob", Body: body, TS: h.m.now().UnixMilli()}})
 	}
@@ -546,11 +612,11 @@ func TestChatMentionBadgeAndDeletion(t *testing.T) {
 		t.Fatal("mention badge missing")
 	}
 	h.event(chat.Event{Type: "deleted", ID: 6})
-	if h.m.chat.unread != 1 || strings.Contains(h.m.View(), "(1) @") {
-		t.Fatalf("unread=%d after deleting the mention", h.m.chat.unread)
+	if h.unread() != 1 || strings.Contains(h.m.View(), "(1) @") {
+		t.Fatalf("unread=%d after deleting the mention", h.unread())
 	}
 	h.event(chat.Event{Type: "deleted", ID: 2}) // already read
-	if h.m.chat.unread != 1 {
+	if h.unread() != 1 {
 		t.Fatal("deleting a read message must not change the unread count")
 	}
 }
@@ -564,10 +630,7 @@ func TestProjectRoomFlow(t *testing.T) {
 	lastSent := func() chat.Command { return svc.session.sent[len(svc.session.sent)-1] }
 	h.event(chat.Event{Type: "rooms", Rooms: rooms(false)})
 
-	// The Projects tab shortcut maps the 42 slug to the shared room.
-	h.key(tea.KeyTab)
-	h.runes("2")
-	h.runes("c")()
+	h.find("push")()
 	if h.m.chat.view != "#push_swap" || lastSent() != (chat.Command{Type: "join", Room: "push_swap"}) {
 		t.Fatalf("view=%q sent=%+v", h.m.chat.view, lastSent())
 	}
@@ -583,36 +646,44 @@ func TestProjectRoomFlow(t *testing.T) {
 		t.Fatalf("sent %+v", lastSent())
 	}
 
-	// Messages behind another view raise the room's own badge and never appear on campus.
-	h.key(tea.KeyCtrlP)
+	// Messages behind another view raise the room's own badge and show up in the list.
+	h.key(tea.KeyEsc)
 	h.event(chat.Event{Type: "message", Message: chat.Message{ID: 20, Room: "push_swap", Login: "bob", Body: "varim @yuakdik", TS: now}})
 	v := h.m.View()
-	if strings.Contains(v, "varim") || !strings.Contains(v, "#push_swap (1) @") || h.m.chat.unread != 0 {
-		t.Fatalf("room message leaked or badge missing:\n%s", v)
+	if !strings.Contains(v, "bob: varim") || !strings.Contains(v, "(1) @") || len(h.m.unreadCampusMessages()) != 0 {
+		t.Fatalf("preview or badge missing:\n%s", v)
 	}
-	h.key(tea.KeyCtrlN)
+	h.key(tea.KeyEnter)
 	h.event(chat.Event{Type: "error", Code: "rate_limited", Room: "push_swap"})
-	if h.m.chat.input != "takim?" || !strings.Contains(h.m.View(), "varim") || h.m.chatUnreadTotal() != 1 {
-		t.Fatalf("input=%q unread=%d", h.m.chat.input, h.m.chatUnreadTotal())
+	if h.m.chat.input != "takim?" || !strings.Contains(h.m.View(), "varim") || h.unread() != 1 {
+		t.Fatalf("input=%q unread=%d", h.m.chat.input, h.unread())
 	}
 	h.event(chat.Event{Type: "room", Room: "push_swap", Messages: []chat.Message{{ID: 20, Room: "push_swap", Login: "bob", Body: "varim", TS: now}}})
-	if h.m.chatUnreadTotal() != 0 {
+	if h.unread() != 0 {
 		t.Fatal("opening the room should clear its unread count")
 	}
 
-	h.key(tea.KeyCtrlU)
-	h.key(tea.KeyEsc)
-	h.runes("leave #push")
-	if cmd := h.key(tea.KeyEnter); cmd == nil || h.m.chat.view != "" {
-		t.Fatal("leaving a room should return to the campus room")
+	h.find("leave #push")()
+	if !h.m.chat.home || lastSent() != (chat.Command{Type: "part", Room: "push_swap"}) {
+		t.Fatalf("home=%v sent %+v", h.m.chat.home, lastSent())
 	}
 }
 
-func TestProjectRoomRefusedByServerReturnsToCampus(t *testing.T) {
+func TestProjectRoomRefusedByServerReturnsToList(t *testing.T) {
 	h, _ := onlineHarness(t)
-	h.m, _ = h.m.openChatWith("#minishell")
+	h.m, _ = h.m.showChatView("#minishell")
 	h.event(chat.Event{Type: "error", Code: "not_registered", Room: "minishell"})
-	if h.m.chat.view != "" || !h.m.statusErr || !strings.Contains(h.m.statusMsg, "#minishell") {
+	if !h.m.chat.home || !h.m.statusErr || !strings.Contains(h.m.statusMsg, "#minishell") {
 		t.Fatalf("view=%q status=%q", h.m.chat.view, h.m.statusMsg)
+	}
+}
+
+func TestChatStartsInProjectRoom(t *testing.T) {
+	svc := &fakeChatService{joined: true, session: &fakeChatSession{}}
+	h := newChatHarness(t, svc, ChatStart{Project: "42cursus-minishell"})
+	h.update(h.m.Init()())
+	h.event(chat.Event{Type: "welcome", Login: "yuakdik"})
+	if h.m.chat.view != "#minishell" {
+		t.Fatalf("view=%q", h.m.chat.view)
 	}
 }
