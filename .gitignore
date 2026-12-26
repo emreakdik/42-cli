@@ -13,3 +13,7 @@ tokens.json
 # OS artifacts
 .DS_Store
 Thumbs.db
+
+# Local Worker state
+worker/.wrangler/
+worker/node_modules/

@@ -1,11 +1,32 @@
-# 42-cli Auth Broker & Edge Cache Worker
+# 42-cli Auth Broker, Edge Cache & Campus Chat Worker
 
-A lightweight, stateless Cloudflare Worker that powers one-click `intra auth login` (so students do not need to create their own 42 OAuth App) and edge-caches shared campus/project GET responses to drastically reduce 42 API rate-limit usage.
+A lightweight Cloudflare Worker that powers one-click `intra auth login` (so students do not need to create their own 42 OAuth App) and edge-caches shared campus/project GET responses to drastically reduce 42 API rate-limit usage. It also hosts the campus chat rooms, the only part that stores data.
 
 ## Privacy & Security
 - **Stateless OAuth broker:** Never stores or logs user tokens. Tokens are delivered directly to the student's local CLI via an auto-submitting `POST` form to `127.0.0.1`.
 - **Private data stays direct:** Personal endpoints (`/v2/me`, `/v2/me/slots`, `/v2/me/scale_teams`) and all mutations (`POST`/`PATCH`/`DELETE`) bypass this Worker completely.
 - **Shared edge cache allowlist:** Only public campus/project `GET` endpoints (`/v2/campus/:id/locations`, `/v2/projects/:id/projects_users`, `/v2/campus/:id/events`, `/v2/projects/:id`, `/v2/cursus/:id/projects`, `/v2/project_data`) are cached in `caches.default`.
+
+## Campus Chat
+`GET /chat/campus` upgrades to a WebSocket and joins the caller to the room of their primary campus (one SQLite-backed `CampusRoom` Durable Object per campus).
+
+- **Identity:** the caller's 42 token is checked against `/oauth/token/info` and `/v2/me`. Only tokens issued to this Worker's own `FT_CLIENT_ID` are accepted. The token is never stored; the resolved identity (user id, login, campus) is cached for up to 5 minutes under the token's SHA-256.
+- **Stored data:** messages for 24 hours; reports, including a copy of the message, for 7 days; block lists until unblocked; bans until they expire. Messages are **not** end-to-end encrypted, so whoever operates the Worker can read them.
+- **Limits:** 500 characters per message, 5 messages per 10 seconds, 3 sessions per user.
+
+### Moderation
+Set a secret with `npx wrangler secret put CHAT_ADMIN_TOKEN`; without it these endpoints return 404. Send it as `Authorization: Bearer <token>`.
+
+| Request | Effect |
+| :--- | :--- |
+| `GET /chat/admin/reports?campus_id=50` | List reports, with the author's `author_id` |
+| `POST /chat/admin/ban` `{"campus_id":50,"user_id":1,"hours":24}` | Disconnect the user, delete their messages, refuse reconnects |
+| `POST /chat/admin/unban` `{"campus_id":50,"user_id":1}` | Lift a ban |
+
+### Local testing
+```bash
+node --test test/chat.test.mjs   # starts wrangler dev and a mock 42 API by itself
+```
 
 ## Deploy (3 Steps)
 

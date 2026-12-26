@@ -51,8 +51,9 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 
 ## Lo más destacado
 
-- **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 5 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus y mapa de clusters en vivo.
+- **Panel TUI a pantalla completa (`intra`):** Un espacio limpio de 6 pestañas con tu perfil y mapa de calor ASCII de logtime, proyectos, evaluaciones y slots, eventos del campus, mapa de clusters en vivo y chat del campus.
 - **Mapa de clusters en vivo (`intra cluster`):** Mira quién está conectado y en qué puesto de tu campus. Se adapta automáticamente al tamaño de tu terminal, resalta tu puesto y a tus amigos, muestra tarjetas detalladas con `Enter` y abre perfiles en Intra con `o`.
+- **Chat del campus (`intra chat`):** Una sala opcional por campus, con bloqueo y denuncia integrados. Los mensajes se borran a las 24 horas y no están cifrados de extremo a extremo. Requiere inicio de sesión con un clic.
 - **Buscador de compañeros (`intra peers`):** ¿Buscas equipo para un proyecto grupal? Lista a los estudiantes de tu campus inscritos en el mismo proyecto que siguen buscando equipo o tienen un equipo abierto — mostrando primero a quienes están sentados ahora en el cluster. Pulsa `Enter` para ver el perfil o `o` para abrirlo en Intra.
 - **Proyectos, Holy Graph y Norma 42 (`intra project`, `intra norm`):** Consulta tus proyectos activos, descubre qué sigue en tu anillo del Holy Graph (`42next` y `42cursus`), clona repositorios Vogsphere, abre enunciados y el PDF oficial de la Norma 42.
 - **Planificador visual de slots y evaluaciones (`intra slot`, `intra eval`):** Abre o cierra slots en una cuadrícula interactiva de 7 días — o usa atajos como `intra slot open +1h 2h` — y clona repos de evaluación en un paso.
@@ -65,8 +66,9 @@ Tu navegador abrirá 42 Intra para aprobar el acceso — sin necesidad de crear 
 
 ### Panel TUI
 ```bash
-intra                           # Iniciar el panel TUI interactivo de 5 pestañas
+intra                           # Iniciar el panel TUI interactivo de 6 pestañas
 intra dashboard                 # Comando explícito (alias: ui, tui)
+intra chat                      # Abrir la sala de chat del campus
 ```
 
 ### Mapa de clusters
@@ -139,7 +141,7 @@ Flags globales disponibles en todos los comandos: `--no-cache` · `--json` · `-
 
 | Tecla | Acción |
 | :--- | :--- |
-| `Tab` / `1`–`5` | Cambiar entre Perfil, Proyectos, Evals & Slots, Eventos y Clusters |
+| `Tab` / `1`–`6` | Cambiar entre Perfil, Proyectos, Evals & Slots, Eventos, Clusters y Chat |
 | `↑` `↓` `←` `→` / `h` `j` `k` `l` | Navegar listas, desplazar o moverse por la cuadrícula del cluster |
 | `PgUp` / `PgDn` / `[` `]` | Cambiar de sub-cluster en la pestaña Clusters |
 | `z` / `+` `-` | Cambiar densidad del cluster (`auto`, `normal`, `compact`, `mini`, `micro`) |

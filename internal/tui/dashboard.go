@@ -21,6 +21,7 @@ const (
 	tabEvalsSlots
 	tabEvents
 	tabCluster
+	tabChat
 	tabCount
 )
 
@@ -70,6 +71,7 @@ type DataSource struct {
 	Events     EventManager
 	Unregister EventUnregistrar
 	Cluster    ClusterReader
+	Chat       ChatService
 }
 
 // NewDataSource wraps an *api.Client as a TUI DataSource.
@@ -162,6 +164,9 @@ type DashboardModel struct {
 	clusterSeatOffset int
 	clusterDensity    tuiClusterDensity
 
+	chat    chatState
+	initCmd tea.Cmd
+
 	// Navigation & search state
 	projFilter  int
 	projCursor  int
@@ -194,7 +199,7 @@ func NewDashboardModel(ctx context.Context, ds DataSource) DashboardModel {
 
 // Init kicks off the initial async profile fetch.
 func (m DashboardModel) Init() tea.Cmd {
-	return m.loadProfileCmd()
+	return tea.Batch(m.loadProfileCmd(), m.initCmd)
 }
 
 func (m DashboardModel) loadProfileCmd() tea.Cmd {
@@ -465,9 +470,17 @@ func (m DashboardModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.statusErr = false
 		return m, nil
 
+	case chatConnectedMsg, chatEventMsg, chatRetryMsg, chatSendFailedMsg:
+		return m.handleChatMsg(msg)
+
 	case tea.KeyMsg:
 		if m.searching {
 			return m.handleSearchKey(msg)
+		}
+		if m.activeTab == tabChat && !m.showHelp {
+			if next, cmd, handled := m.handleChatKey(msg); handled {
+				return next, cmd
+			}
 		}
 		return m.handleNormalKey(msg)
 	}
@@ -601,6 +614,8 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.switchTab(tabEvents)
 		case "5":
 			return m.switchTab(tabCluster)
+		case "6":
+			return m.switchTab(tabChat)
 		case "j":
 			m.moveActiveCursor(1)
 			return m, nil
@@ -704,6 +719,8 @@ func (m DashboardModel) switchTab(idx int) (DashboardModel, tea.Cmd) {
 			m.loadingCluster = true
 			return m, m.loadClusterCmd(false)
 		}
+	case tabChat:
+		return m.openChatTab()
 	}
 	return m, nil
 }
@@ -732,6 +749,12 @@ func (m DashboardModel) refreshActiveTab() (DashboardModel, tea.Cmd) {
 		}
 		m.loadingCluster = true
 		return m, m.loadClusterCmd(true)
+	case tabChat:
+		m.statusMsg = ""
+		if m.ds.Chat != nil && m.chat.joined {
+			m.chat.retries = 0
+			return m.connectChat()
+		}
 	}
 	return m, nil
 }
@@ -830,6 +853,11 @@ func (m *DashboardModel) openActiveItemInBrowser() {
 		} else {
 			target = "https://meta.intra.42.fr/clusters"
 		}
+	case tabChat:
+		target = "https://profile.intra.42.fr"
+		if sel, ok := m.selectedChatMessage(); ok {
+			target += "/users/" + url.PathEscape(sel.Login)
+		}
 	default:
 		target = "https://profile.intra.42.fr"
 	}
@@ -886,6 +914,8 @@ func (m DashboardModel) View() string {
 			bodyLines = m.renderEventsTab(w, bodyHeight)
 		case tabCluster:
 			bodyLines = m.renderClusterTab(w, bodyHeight)
+		case tabChat:
+			bodyLines = m.renderChatTab(w, bodyHeight)
 		}
 	}
 
@@ -922,9 +952,17 @@ func (m DashboardModel) View() string {
 	return strings.Join(all, "\n")
 }
 
-// RunDashboard launches the interactive full-screen TUI dashboard.
-func RunDashboard(ctx context.Context, client *api.Client) error {
-	model := NewDashboardModel(ctx, NewDataSource(client))
-	_, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+// RunDashboard launches the interactive full-screen TUI dashboard, optionally on the Chat tab.
+func RunDashboard(ctx context.Context, client *api.Client, chatService ChatService, startOnChat bool) error {
+	ds := NewDataSource(client)
+	ds.Chat = chatService
+	model := NewDashboardModel(ctx, ds)
+	if startOnChat {
+		model, model.initCmd = model.switchTab(tabChat)
+	}
+	final, err := tea.NewProgram(model, tea.WithAltScreen()).Run()
+	if dm, ok := final.(DashboardModel); ok && dm.chat.session != nil {
+		dm.chat.session.Close()
+	}
 	return err
 }

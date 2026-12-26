@@ -90,7 +90,7 @@ func storeNeedsLogin(store *config.Store) bool {
 	return false
 }
 
-func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
+func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions, startOnChat bool) error {
 	if needsLogin() {
 		accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
 		fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
@@ -103,12 +103,12 @@ func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
 			return err
 		}
 	}
-	client, err := buildAPIClient(opts)
+	client, provider, err := buildAPIClientWithTokens(opts)
 	if err != nil {
 		return err
 	}
 	defer pauseGlobalSpinner()()
-	return tui.RunDashboard(cmd.Context(), client)
+	return tui.RunDashboard(cmd.Context(), client, newChatService(provider), startOnChat)
 }
 
 func newRootCmd(opts *rootOptions) *cobra.Command {
@@ -141,7 +141,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if isInteractiveTTY() && (opts == nil || !opts.jsonOut) {
-				return runInteractiveDashboard(cmd, opts)
+				return runInteractiveDashboard(cmd, opts, false)
 			}
 			return cmd.Help()
 		},
@@ -170,6 +170,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 
 	addGrouped(groupCampus, newDashboardCmd(opts))
 	addGrouped(groupCampus, newClusterCmd(opts))
+	addGrouped(groupCampus, newChatCmd(opts))
 	addGrouped(groupCampus, newEventCmd(opts))
 
 	addGrouped(groupProfile, newMeCmd(opts))
@@ -205,7 +206,7 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			return runInteractiveDashboard(cmd, opts)
+			return runInteractiveDashboard(cmd, opts, false)
 		},
 	}
 }
@@ -312,20 +313,27 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 }
 
 func buildAPIClient(opts *rootOptions) (*api.Client, error) {
+	client, _, err := buildAPIClientWithTokens(opts)
+	return client, err
+}
+
+// buildAPIClientWithTokens also returns the client's token provider. Anything else that needs a
+// token must share it, so that two refreshes never race over the single-use refresh token.
+func buildAPIClientWithTokens(opts *rootOptions) (*api.Client, *storedTokenProvider, error) {
 	store, err := config.NewDefaultStore()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return nil, &UserError{
+			return nil, nil, &UserError{
 				Message: i18n.T("root.err.not_configured"),
 				Hint:    i18n.T("root.err.not_configured_hint"),
 				Cause:   err,
 			}
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	var apiCache cache.Cache
@@ -356,5 +364,5 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		}
 	}
 
-	return api.NewClient(clientOpts...), nil
+	return api.NewClient(clientOpts...), provider, nil
 }

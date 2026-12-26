@@ -30,15 +30,20 @@ func (m DashboardModel) renderTabBar(width int) string {
 		i18n.T("tui.tab.evals"),
 		i18n.T("tui.tab.events"),
 		i18n.T("tui.tab.cluster"),
+		i18n.T("tui.tab.chat"),
 	}
-	if width < 82 {
+	if width < 92 {
 		titles = []string{
 			i18n.T("tui.tab.short.profile"),
 			i18n.T("tui.tab.short.projects"),
 			i18n.T("tui.tab.short.evals"),
 			i18n.T("tui.tab.short.events"),
 			i18n.T("tui.tab.short.cluster"),
+			i18n.T("tui.tab.chat"),
 		}
+	}
+	if m.chat.unread > 0 {
+		titles[tabChat] += fmt.Sprintf(" (%d)", minInt(m.chat.unread, 99))
 	}
 
 	var tabs []string
@@ -53,12 +58,12 @@ func (m DashboardModel) renderTabBar(width int) string {
 	right := ""
 	if m.loadingProfile || m.loadingEvalsSlots || m.loadingEvents || m.eventBusy || m.loadingCluster {
 		right = mutedStyle.Render(i18n.T("tui.loading"))
-	} else if m.me != nil && width >= 88 {
+	} else if m.me != nil && width >= 100 {
 		right = mutedStyle.Render("@" + m.me.Login)
 	}
 
 	left := badgeStyle.Render("42") + " " + strings.Join(tabs, " ")
-	if width < 52 {
+	if lipgloss.Width(left) > width {
 		left = boldStyle.Render("42") + " " + strings.Join(tabs, "")
 	}
 
@@ -163,6 +168,8 @@ func (m DashboardModel) renderFooterKeyBar(width int) string {
 			{"?", i18n.T("tui.key.help")},
 			{"q", i18n.T("tui.key.quit")},
 		}
+	case tabChat:
+		hints = m.chatKeyHints()
 	default:
 		hints = []tuiKeyHint{
 			{"Tab", i18n.T("tui.key.tabs")},
@@ -832,13 +839,14 @@ func (m DashboardModel) renderHelpOverlay(width, bodyHeight int) []string {
 	lines = append(lines, sectionHeader(i18n.T("tui.sec.shortcuts"), boldStyle, mutedStyle, width))
 	lines = append(lines, "")
 	shortcuts := [][2]string{
-		{"1 - 5 / Tab", i18n.T("tui.help.tabs")},
+		{"1 - 6 / Tab", i18n.T("tui.help.tabs")},
 		{"↑ ↓ ← → / h j k l", i18n.T("tui.help.move")},
 		{"PgUp/Dn / [ ] / z / m", i18n.T("tui.help.cluster_keys")},
 		{"/", i18n.T("tui.help.search")},
 		{"f", i18n.T("tui.help.filter")},
 		{"h", i18n.T("tui.help.history")},
 		{"Enter / Space", i18n.T("tui.help.event_toggle")},
+		{"Esc / b / x", i18n.T("tui.help.chat")},
 		{"o", i18n.T("tui.help.open")},
 		{"r", i18n.T("tui.help.refresh")},
 		{"?", i18n.T("tui.help.toggle")},

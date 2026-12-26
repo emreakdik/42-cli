@@ -51,8 +51,9 @@ Seu navegador abre a Intra 42 para aprovar o acesso — sem precisar criar manua
 
 ## Destaques
 
-- **Painel TUI em tela cheia (`intra`):** Uma interface limpa de 5 abas com seu perfil e mapa de calor ASCII de logtime, projetos, avaliações e slots, eventos do campus e mapa de clusters ao vivo.
+- **Painel TUI em tela cheia (`intra`):** Uma interface limpa de 6 abas com seu perfil e mapa de calor ASCII de logtime, projetos, avaliações e slots, eventos do campus, mapa de clusters ao vivo e chat do campus.
 - **Mapa de clusters ao vivo (`intra cluster`):** Veja quem está sentado em cada máquina do seu campus. Ajusta-se automaticamente ao tamanho do terminal, destaca sua mesa e colegas buscados, exibe cartões de perfil com `Enter` e abre na Intra com `o`.
+- **Chat do campus (`intra chat`):** Uma sala opcional por campus, com bloqueio e denúncia integrados. As mensagens são apagadas após 24 horas e não têm criptografia de ponta a ponta. Requer login com um clique.
 - **Localizador de colegas (`intra peers`):** Procurando dupla ou grupo? Lista estudantes do seu campus inscritos no mesmo projeto em grupo que ainda procuram equipe ou têm uma equipe aberta — com quem está no cluster agora no topo. Pressione `Enter` para ver o perfil ou `o` para abrir na Intra.
 - **Projetos, Holy Graph e Norma 42 (`intra project`, `intra norm`):** Veja seus projetos ativos, descubra os próximos do seu anel do Holy Graph (`42next` e `42cursus`), clone repositórios Vogsphere, abra subjects e o PDF oficial da Norma 42.
 - **Agendador visual de slots e avaliações (`intra slot`, `intra eval`):** Abra ou feche slots em uma grade interativa de 7 dias — ou use atalhos como `intra slot open +1h 2h` — e clone repositórios de avaliação em um passo.
@@ -65,8 +66,9 @@ Seu navegador abre a Intra 42 para aprovar o acesso — sem precisar criar manua
 
 ### Painel TUI
 ```bash
-intra                           # Iniciar o painel TUI interativo de 5 abas
+intra                           # Iniciar o painel TUI interativo de 6 abas
 intra dashboard                 # Comando explícito (aliases: ui, tui)
+intra chat                      # Abrir a sala de chat do campus
 ```
 
 ### Mapa de clusters
@@ -139,7 +141,7 @@ Flags globais disponíveis em todos os comandos: `--no-cache` · `--json` · `--
 
 | Tecla | Ação |
 | :--- | :--- |
-| `Tab` / `1`–`5` | Alternar entre Perfil, Projetos, Aval. & Slots, Eventos e Clusters |
+| `Tab` / `1`–`6` | Alternar entre Perfil, Projetos, Aval. & Slots, Eventos, Clusters e Chat |
 | `↑` `↓` `←` `→` / `h` `j` `k` `l` | Navegar listas, rolar ou mover pela grade do cluster |
 | `PgUp` / `PgDn` / `[` `]` | Trocar de sub-cluster na aba Clusters |
 | `z` / `+` `-` | Alternar densidade do cluster (`auto`, `normal`, `compact`, `mini`, `micro`) |

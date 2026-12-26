@@ -1,3 +1,7 @@
+import { handleChatAdmin, handleChatConnect } from "./chat.js";
+
+export { CampusRoom } from "./chat.js";
+
 const FT_API_BASE = "https://api.intra.42.fr";
 const OAUTH_SCOPES = "public projects profile";
 const UPSTREAM_TIMEOUT_MS = 8000;
@@ -50,6 +54,14 @@ export default {
 
     if (request.method === "GET" && url.pathname.startsWith("/cache/v2/")) {
       return handleCachedProxy(request, url, ctx);
+    }
+
+    if (request.method === "GET" && url.pathname === "/chat/campus") {
+      return handleChatConnect(request, env, ctx);
+    }
+
+    if (url.pathname.startsWith("/chat/admin/")) {
+      return handleChatAdmin(request, url, env);
     }
 
     return jsonResponse({ error: "not_found" }, 404);
