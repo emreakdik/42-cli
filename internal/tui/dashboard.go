@@ -13,6 +13,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/chat"
 )
 
 const (
@@ -678,6 +679,11 @@ func (m DashboardModel) handleNormalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 					return m.openChatWith(login)
 				}
 			}
+			if m.activeTab == tabProjects && !m.showHelp {
+				if list := m.filteredProjects(); m.projCursor >= 0 && m.projCursor < len(list) {
+					return m.openChatWith(roomView(chat.RoomSlug(list[m.projCursor].Project.Slug)))
+				}
+			}
 			return m, nil
 		case "/":
 			if m.activeTab == tabProjects || m.activeTab == tabEvents {
@@ -869,7 +875,7 @@ func (m *DashboardModel) openActiveItemInBrowser() {
 		target = "https://profile.intra.42.fr"
 		if sel, ok := m.selectedChatMessage(); ok {
 			target += "/users/" + url.PathEscape(sel.Login)
-		} else if m.chat.view != "" {
+		} else if m.chat.view != "" && viewRoom(m.chat.view) == "" {
 			target += "/users/" + url.PathEscape(m.chat.view)
 		}
 	default:
@@ -968,8 +974,9 @@ func (m DashboardModel) View() string {
 
 // ChatStart selects whether the dashboard opens on the Chat tab, and with which conversation.
 type ChatStart struct {
-	Open  bool
-	Login string // empty for the campus room
+	Open    bool
+	Login   string // direct conversation, if set
+	Project string // project slug whose room to open, if set
 }
 
 // RunDashboard launches the interactive full-screen TUI dashboard, optionally on the Chat tab.
@@ -979,7 +986,7 @@ func RunDashboard(ctx context.Context, client *api.Client, chatService ChatServi
 	model := NewDashboardModel(ctx, ds)
 	switch {
 	case start.Open:
-		model, model.initCmd = model.openChatWith(start.Login)
+		model, model.initCmd = model.openChatWith(eventView(chat.RoomSlug(start.Project), start.Login))
 	case chatService != nil && chatService.Joined():
 		// Members connect right away, so waiting direct messages show up on the tab badge.
 		model.chat.joined = true

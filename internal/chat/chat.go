@@ -50,11 +50,12 @@ func IsPermanent(err error) bool {
 	return false
 }
 
-// Message is a single chat message. To is empty in the campus room and set in direct messages.
+// Message is a single chat message. To is set in direct messages and Room in project rooms.
 type Message struct {
 	ID    int64  `json:"id"`
 	Login string `json:"login"`
 	To    string `json:"to"`
+	Room  string `json:"room"`
 	Body  string `json:"body"`
 	TS    int64  `json:"ts"`
 }
@@ -69,8 +70,29 @@ type Thread struct {
 // Time returns the server timestamp in local time.
 func (m Message) Time() time.Time { return time.UnixMilli(m.TS) }
 
+// Room is a project room the user may enter. Unread and Mentioned are only set for joined rooms.
+type Room struct {
+	Slug      string `json:"slug"`
+	Name      string `json:"name"`
+	Active    bool   `json:"active"`
+	Joined    bool   `json:"joined"`
+	Unread    int    `json:"unread"`
+	Mentioned bool   `json:"mentioned"`
+}
+
+// RoomSlug maps a 42 project slug to its room, which the classic and "42next" versions share.
+func RoomSlug(projectSlug string) string {
+	slug := strings.ToLower(strings.TrimSpace(projectSlug))
+	for _, prefix := range []string{"42cursus-", "42next-", "c-piscine-"} {
+		if strings.HasPrefix(slug, prefix) {
+			return strings.TrimPrefix(slug, prefix)
+		}
+	}
+	return slug
+}
+
 // Event is a server-to-client frame. Type is one of welcome, message, dm, thread, read, deleted,
-// join, leave, history, ok, error.
+// room, rooms, room_members, join, leave, history, ok, error.
 type Event struct {
 	Type           string    `json:"type"`
 	ID             int64     `json:"id"`
@@ -80,6 +102,9 @@ type Event struct {
 	Messages       []Message `json:"messages"`
 	Blocked        []string  `json:"blocked"`
 	Threads        []Thread  `json:"threads"`
+	Room           string    `json:"room"`
+	Rooms          []Room    `json:"rooms"`
+	Members        []string  `json:"members"`
 	Member         bool      `json:"member"`
 	RetentionHours float64   `json:"retention_hours"`
 	DMRetention    float64   `json:"dm_retention_hours"`
@@ -90,11 +115,12 @@ type Event struct {
 }
 
 // Command is a client-to-server frame. Type is one of send, dm, open, read, leave, block, unblock,
-// delete, report.
+// delete, report, join, part.
 type Command struct {
 	Type      string `json:"type"`
 	Body      string `json:"body,omitempty"`
 	Login     string `json:"login,omitempty"`
+	Room      string `json:"room,omitempty"`
 	MessageID int64  `json:"message_id,omitempty"`
 }
 
@@ -261,7 +287,12 @@ func (e *Event) clean() {
 	for i := range e.Threads {
 		e.Threads[i].Login = Clean(e.Threads[i].Login)
 	}
-	for _, list := range [][]string{e.Online, e.Blocked} {
+	e.Room = Clean(e.Room)
+	for i := range e.Rooms {
+		e.Rooms[i].Slug = Clean(e.Rooms[i].Slug)
+		e.Rooms[i].Name = Clean(e.Rooms[i].Name)
+	}
+	for _, list := range [][]string{e.Online, e.Blocked, e.Members} {
 		for i := range list {
 			list[i] = Clean(list[i])
 		}
@@ -271,6 +302,7 @@ func (e *Event) clean() {
 func (m *Message) clean() {
 	m.Login = Clean(m.Login)
 	m.To = Clean(m.To)
+	m.Room = Clean(m.Room)
 	m.Body = Clean(m.Body)
 }
 

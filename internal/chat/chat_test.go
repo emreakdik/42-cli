@@ -121,3 +121,11 @@ func TestMentions(t *testing.T) {
 		t.Error("an empty login must never match")
 	}
 }
+
+func TestRoomSlug(t *testing.T) {
+	for in, want := range map[string]string{"42cursus-minishell": "minishell", "42next-push_swap": "push_swap", " Libft ": "libft", "": ""} {
+		if got := RoomSlug(in); got != want {
+			t.Errorf("RoomSlug(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

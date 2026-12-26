@@ -59,9 +59,11 @@ type chatState struct {
 	retries int
 	err     error
 
-	view    string // "" for the campus room, otherwise the login of the open direct conversation
+	view    string // "" for the campus room, "#slug" for a project room, otherwise a login
 	threads []chat.Thread
-	dms     map[string][]chat.Message // conversations loaded in this session
+	rooms   []chat.Room               // project rooms the user may enter, joined or not
+	members map[string][]string       // members of the project rooms opened in this session, by slug
+	loaded  map[string][]chat.Message // project rooms and direct conversations loaded in this session, by view
 	drafts  map[string]string         // unsent text per view, so it never follows you to another one
 
 	login     string
@@ -74,11 +76,12 @@ type chatState struct {
 	maxChars  int
 	unread    int // unread campus room messages
 
-	typing     bool
+	typing     bool // the input has focus; otherwise a message is selected
 	input      string
+	inputTail  int               // characters after the text cursor
 	lastSent   map[string]string // last text sent per view, restored if the server refuses it
 	selectedID int64
-	confirm    string // pending "block", "report" or "delete" on the selected message
+	menu       chatMenu
 }
 
 type chatConnectedMsg struct {
@@ -122,11 +125,10 @@ func (m DashboardModel) connectChat() (DashboardModel, tea.Cmd) {
 }
 
 func (m DashboardModel) openChatTab() (DashboardModel, tea.Cmd) {
-	m.chat.confirm = ""
+	m.focusChatInput()
 	if m.ds.Chat == nil {
 		return m, nil
 	}
-	m.chat.typing = true
 	read := m.markChatRead()
 	m.chat.joined = m.ds.Chat.Joined()
 	if m.chat.joined && m.chat.phase == chatIdle {
@@ -135,48 +137,77 @@ func (m DashboardModel) openChatTab() (DashboardModel, tea.Cmd) {
 	return m, read
 }
 
-// showChatView switches to the campus room ("") or to a direct conversation.
-func (m DashboardModel) showChatView(login string) (DashboardModel, tea.Cmd) {
-	login = strings.ToLower(strings.TrimSpace(login))
+// roomView returns the view key of a project room; "#" cannot start a login.
+func roomView(slug string) string {
+	if slug == "" {
+		return ""
+	}
+	return "#" + slug
+}
+
+// viewRoom returns the project room slug of a view, or "" for the campus room and direct messages.
+func viewRoom(view string) string {
+	if strings.HasPrefix(view, "#") {
+		return view[1:]
+	}
+	return ""
+}
+
+// eventView returns the view an event with a room or login belongs to.
+func eventView(room, login string) string {
+	if room != "" {
+		return roomView(room)
+	}
+	return login
+}
+
+// showChatView switches to the campus room (""), a project room ("#slug") or a direct conversation.
+func (m DashboardModel) showChatView(view string) (DashboardModel, tea.Cmd) {
+	view = strings.ToLower(strings.TrimSpace(view))
 	c := &m.chat
-	if login != "" && login == c.login {
-		m.setStatus(chatErrorText("self", login), true)
+	if view != "" && view == c.login {
+		m.setStatus(chatErrorText("self", view), true)
 		return m, nil
 	}
-	if login != c.view {
+	if view != c.view {
 		drafts := map[string]string{}
 		for k, v := range c.drafts {
 			drafts[k] = v
 		}
 		drafts[c.view] = c.input
-		c.input = drafts[login]
+		c.setInput(drafts[view], 0)
 		c.drafts = drafts
-		c.view = login
+		c.view = view
 	}
-	c.typing = true
-	c.selectedID = 0
-	c.confirm = ""
+	m.focusChatInput()
 	return m, m.loadChatView()
 }
 
-// loadChatView fetches the open conversation; for the room it only clears the unread count.
+// loadChatView fetches the open conversation; for the campus room it only clears the unread count.
+// Opening a project room joins it.
 func (m *DashboardModel) loadChatView() tea.Cmd {
+	if room := viewRoom(m.chat.view); room != "" && m.chat.phase == chatOnline {
+		return m.sendChat(chat.Command{Type: "join", Room: room})
+	}
 	if m.chat.view != "" && m.chat.phase == chatOnline {
 		return m.sendChat(chat.Command{Type: "open", Login: m.chat.view})
 	}
 	return m.markChatRead()
 }
 
-// openChatWith jumps from another tab to a direct conversation with login.
-func (m DashboardModel) openChatWith(login string) (DashboardModel, tea.Cmd) {
+// openChatWith jumps from another tab to a project room or direct conversation.
+func (m DashboardModel) openChatWith(view string) (DashboardModel, tea.Cmd) {
 	m, openCmd := m.switchTab(tabChat)
-	m, viewCmd := m.showChatView(login)
+	m, viewCmd := m.showChatView(view)
 	return m, tea.Batch(openCmd, viewCmd)
 }
 
 // cycleChatView steps through the room and all conversations.
 func (m DashboardModel) cycleChatView(delta int) (DashboardModel, tea.Cmd) {
 	views := []string{""}
+	for _, r := range m.joinedRooms() {
+		views = append(views, roomView(r.Slug))
+	}
 	for _, t := range m.chat.threads {
 		views = append(views, t.Login)
 	}
@@ -192,14 +223,25 @@ func (m DashboardModel) cycleChatView(delta int) (DashboardModel, tea.Cmd) {
 	return m.showChatView(views[(at+delta+len(views))%len(views)])
 }
 
+func (m DashboardModel) joinedRooms() []chat.Room {
+	var out []chat.Room
+	for _, r := range m.chat.rooms {
+		if r.Joined {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (m DashboardModel) viewMessages() []chat.Message {
 	if m.chat.view != "" {
-		return m.chat.dms[m.chat.view]
+		return m.chat.loaded[m.chat.view]
 	}
 	return m.chat.messages
 }
 
-// markChatRead clears the unread count of the visible view and tells the server for direct messages.
+// markChatRead clears the unread count of the visible view and tells the server, except for the
+// campus room, whose count only lives in this session.
 func (m *DashboardModel) markChatRead() tea.Cmd {
 	if m.activeTab != tabChat {
 		return nil
@@ -208,27 +250,40 @@ func (m *DashboardModel) markChatRead() tea.Cmd {
 		m.chat.unread = 0
 		return nil
 	}
-	peer := m.chat.view
+	view := m.chat.view
 	wasUnread := false
 	for _, t := range m.chat.threads {
-		wasUnread = wasUnread || (t.Login == peer && t.Unread > 0)
+		wasUnread = wasUnread || (t.Login == view && t.Unread > 0)
 	}
-	msgs := m.chat.dms[peer]
+	for _, r := range m.chat.rooms {
+		wasUnread = wasUnread || (roomView(r.Slug) == view && r.Unread > 0)
+	}
+	msgs := m.chat.loaded[view]
 	if !wasUnread || len(msgs) == 0 || m.chat.phase != chatOnline {
 		return nil
 	}
-	m.setThreadUnread(peer, 0)
-	return m.sendChat(chat.Command{Type: "read", Login: peer, MessageID: msgs[len(msgs)-1].ID})
+	m.clearUnread(view)
+	cmd := chat.Command{Type: "read", MessageID: msgs[len(msgs)-1].ID}
+	if cmd.Room = viewRoom(view); cmd.Room == "" {
+		cmd.Login = view
+	}
+	return m.sendChat(cmd)
 }
 
-func (m *DashboardModel) setThreadUnread(login string, unread int) {
+func (m *DashboardModel) clearUnread(view string) {
 	threads := append([]chat.Thread(nil), m.chat.threads...)
 	for i := range threads {
-		if threads[i].Login == login {
-			threads[i].Unread = unread
+		if threads[i].Login == view {
+			threads[i].Unread = 0
 		}
 	}
-	m.chat.threads = threads
+	rooms := append([]chat.Room(nil), m.chat.rooms...)
+	for i := range rooms {
+		if roomView(rooms[i].Slug) == view {
+			rooms[i].Unread, rooms[i].Mentioned = 0, false
+		}
+	}
+	m.chat.threads, m.chat.rooms = threads, rooms
 }
 
 // chatUnreadTotal counts unread messages outside the visible view.
@@ -236,6 +291,9 @@ func (m DashboardModel) chatUnreadTotal() int {
 	total := m.chat.unread
 	for _, t := range m.chat.threads {
 		total += t.Unread
+	}
+	for _, r := range m.chat.rooms {
+		total += r.Unread
 	}
 	return total
 }
@@ -264,8 +322,8 @@ func (m DashboardModel) chatDisconnected(err error) (DashboardModel, tea.Cmd) {
 	m.chat.session = nil
 	m.chat.err = err
 	m.chat.online = nil
-	m.chat.confirm = ""
 	if chat.IsPermanent(err) {
+		m.focusChatInput()
 		m.chat.phase = chatStopped
 		return m, nil
 	}
@@ -314,11 +372,7 @@ func (m DashboardModel) handleChatMsg(msg tea.Msg) (DashboardModel, tea.Cmd) {
 			if msg.cmd.Body == "" {
 				return m, nil // the lost connection is already shown
 			}
-			view := ""
-			if msg.cmd.Type == "dm" {
-				view = msg.cmd.Login
-			}
-			m.restoreUnsent(view)
+			m.restoreUnsent(eventView(msg.cmd.Room, msg.cmd.Login))
 			m.setStatus(i18n.T("chat.err.not_connected"), true)
 		}
 
@@ -345,13 +399,16 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 		c.dmKeep = time.Duration(ev.DMRetention * float64(time.Hour))
 		c.maxChars = ev.MaxChars
 		c.threads = ev.Threads
-		c.dms = map[string][]chat.Message{} // may have missed messages while offline; reload on open
+		c.rooms = ev.Rooms
+		c.members = map[string][]string{}
+		c.loaded = map[string][]chat.Message{} // may have missed messages while offline; reload on open
 		return m.loadChatView()
 	case "history":
 		c.messages = ev.Messages
 		c.blocked = ev.Blocked
 		c.threads = ev.Threads
-		c.dms = map[string][]chat.Message{}
+		c.rooms = ev.Rooms
+		c.loaded = map[string][]chat.Message{}
 		if containsString(c.blocked, c.view) {
 			next, cmd := m.showChatView("")
 			*m = next
@@ -361,16 +418,29 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 	case "dm":
 		return m.applyDirectMessage(ev.Message)
 	case "thread":
-		c.dms[ev.Login] = ev.Messages
+		c.loaded[ev.Login] = ev.Messages
 		if ev.Login == c.view {
 			if !ev.Member && m.activeTab == tabChat {
 				m.setStatus(chatErrorText("not_member", ev.Login), true)
 			}
 			return m.markChatRead()
 		}
+	case "room":
+		c.loaded[roomView(ev.Room)] = ev.Messages
+		c.members[ev.Room] = ev.Members
+		if roomView(ev.Room) == c.view {
+			return m.markChatRead()
+		}
+	case "rooms":
+		c.rooms = ev.Rooms
+	case "room_members":
+		c.members[ev.Room] = ev.Members
 	case "read":
-		m.setThreadUnread(ev.Login, 0)
+		m.clearUnread(eventView(ev.Room, ev.Login))
 	case "message":
+		if ev.Message.Room != "" {
+			return m.applyRoomMessage(ev.Message)
+		}
 		c.messages = append(c.messages, ev.Message)
 		m.pruneChatMessages()
 		if (m.activeTab != tabChat || c.view != "") && ev.Message.Login != c.login {
@@ -399,12 +469,17 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 		}
 	case "error":
 		switch ev.Code {
-		case "rate_limited", "too_long", "not_member", "you_blocked":
-			m.restoreUnsent(ev.Login)
+		case "rate_limited", "too_long", "not_member", "you_blocked", "not_in_room":
+			m.restoreUnsent(eventView(ev.Room, ev.Login))
+		}
+		var cmd tea.Cmd
+		if ev.Code == "not_registered" && c.view == roomView(ev.Room) {
+			*m, cmd = m.showChatView("")
 		}
 		if m.activeTab == tabChat {
-			m.setStatus(chatErrorText(ev.Code, ev.Login), true)
+			m.setStatus(chatErrorText(ev.Code, eventView(ev.Room, ev.Login)), true)
 		}
+		return cmd
 	}
 	return nil
 }
@@ -419,10 +494,12 @@ func (m *DashboardModel) applyDeletion(ev chat.Event) tea.Cmd {
 		case i > 0:
 			c.selectedID = msgs[i-1].ID
 		}
-		if c.confirm != "" { // never let a pending "y" hit the neighbouring message
-			c.confirm = ""
-			m.setStatus("", false)
+		if len(msgs) == 1 {
+			m.focusChatInput()
 		}
+	}
+	if c.menu.message != 0 && c.menu.message == ev.ID {
+		c.menu = chatMenu{}
 	}
 	for _, msg := range m.unreadRoomMessages() {
 		if msg.ID == ev.ID {
@@ -430,14 +507,16 @@ func (m *DashboardModel) applyDeletion(ev chat.Event) tea.Cmd {
 		}
 	}
 	c.messages = withoutMessage(c.messages, ev.ID)
-	for peer, msgs := range c.dms {
-		c.dms[peer] = withoutMessage(msgs, ev.ID)
+	for view, msgs := range c.loaded {
+		c.loaded[view] = withoutMessage(msgs, ev.ID)
 	}
 	if ev.Threads != nil {
 		c.threads = ev.Threads
-		return m.markChatRead()
 	}
-	return nil
+	if ev.Rooms != nil {
+		c.rooms = ev.Rooms
+	}
+	return m.markChatRead()
 }
 
 func withoutMessage(msgs []chat.Message, id int64) []chat.Message {
@@ -460,8 +539,17 @@ func (m DashboardModel) unreadRoomMessages() []chat.Message {
 	return out
 }
 
-// mentionedUnread reports whether an unread room message mentions the user.
-func (m DashboardModel) mentionedUnread() bool {
+// mentionedAnywhere reports whether an unread message in any room mentions the user.
+func (m DashboardModel) mentionedAnywhere() bool {
+	for _, r := range m.chat.rooms {
+		if r.Mentioned {
+			return true
+		}
+	}
+	return m.mentionedOnCampus()
+}
+
+func (m DashboardModel) mentionedOnCampus() bool {
 	for _, msg := range m.unreadRoomMessages() {
 		if chat.Mentions(msg.Body, m.chat.login) {
 			return true
@@ -482,6 +570,28 @@ func chatBadge(unread int, mentioned bool) string {
 	return badge
 }
 
+func (m *DashboardModel) applyRoomMessage(msg chat.Message) tea.Cmd {
+	c := &m.chat
+	view := roomView(msg.Room)
+	if loaded, ok := c.loaded[view]; ok {
+		c.loaded[view] = pruneMessages(append(loaded, msg), c.dmKeep, m.now())
+	}
+	if msg.Login != c.login {
+		rooms := append([]chat.Room(nil), c.rooms...)
+		for i := range rooms {
+			if rooms[i].Slug == msg.Room {
+				rooms[i].Unread++
+				rooms[i].Mentioned = rooms[i].Mentioned || chat.Mentions(msg.Body, c.login)
+			}
+		}
+		c.rooms = rooms
+	}
+	if c.view == view {
+		return m.markChatRead()
+	}
+	return nil
+}
+
 func (m *DashboardModel) applyDirectMessage(msg chat.Message) tea.Cmd {
 	c := &m.chat
 	peer := msg.Login
@@ -489,8 +599,8 @@ func (m *DashboardModel) applyDirectMessage(msg chat.Message) tea.Cmd {
 		peer = msg.To
 	}
 	// Conversations not opened yet are fetched whole when opened, so only loaded ones are extended.
-	if loaded, ok := c.dms[peer]; ok {
-		c.dms[peer] = pruneMessages(append(loaded, msg), c.dmKeep, m.now())
+	if loaded, ok := c.loaded[peer]; ok {
+		c.loaded[peer] = pruneMessages(append(loaded, msg), c.dmKeep, m.now())
 	}
 
 	thread := chat.Thread{Login: peer}
@@ -547,7 +657,7 @@ func (m *DashboardModel) setStatus(text string, isErr bool) {
 
 func chatErrorText(code, login string) string {
 	switch code {
-	case "not_member", "you_blocked":
+	case "not_member", "you_blocked", "not_registered", "not_in_room":
 		return i18n.T("chat.err."+code, login)
 	case "rate_limited", "too_long", "unknown_user", "unknown_message", "self", "too_many_blocks":
 		return i18n.T("chat.err." + code)
@@ -609,57 +719,157 @@ func (m DashboardModel) handleChatKey(msg tea.KeyMsg) (_ DashboardModel, _ tea.C
 		next, cmd := m.cycleChatView(delta)
 		return next, cmd, true
 	}
-	if m.chat.confirm != "" {
-		next, cmd := m.finishChatConfirm(string(msg.Runes) == "y")
-		return next, cmd, true
+	next, cmd := m, tea.Cmd(nil)
+	switch {
+	case m.chat.menu.kind != chatMenuNone:
+		next, cmd = m.handleChatMenuKey(msg)
+	case m.chat.typing:
+		next, cmd = m.handleChatTyping(msg)
+	default:
+		next, cmd = m.handleChatSelecting(msg)
 	}
-	if m.chat.typing {
-		next, cmd := m.handleChatTyping(msg)
-		return next, cmd, true
-	}
-	return m.handleChatBrowsing(msg)
+	return next, cmd, true
 }
 
-func (m DashboardModel) handleChatTyping(msg tea.KeyMsg) (DashboardModel, tea.Cmd) {
+// focusChatInput closes any menu, drops the message selection and returns to writing.
+func (m *DashboardModel) focusChatInput() {
+	m.chat.menu = chatMenu{}
+	m.chat.selectedID = 0
+	m.chat.typing = true
+}
+
+// handleChatSelecting handles keys while a message is selected. Anything that is not navigation
+// goes to the input, so typing always writes.
+func (m DashboardModel) handleChatSelecting(msg tea.KeyMsg) (DashboardModel, tea.Cmd) {
 	switch msg.Type {
-	case tea.KeyEsc, tea.KeyUp, tea.KeyPgUp:
-		m.chat.typing = false
-		m.chat.selectedID = 0
-		if msgs := m.viewMessages(); len(msgs) > 0 {
-			m.chat.selectedID = msgs[len(msgs)-1].ID
-		}
+	case tea.KeyUp:
+		m.moveChatSelection(-1)
+	case tea.KeyDown:
+		m.moveChatSelection(1)
+	case tea.KeyPgUp:
+		m.moveChatSelection(-5)
+	case tea.KeyPgDown:
+		m.moveChatSelection(5)
+	case tea.KeyEsc:
+		m.focusChatInput()
 	case tea.KeyEnter:
-		return m.submitChatInput()
-	case tea.KeyBackspace:
-		if r := []rune(m.chat.input); len(r) > 0 {
-			m.chat.input = string(r[:len(r)-1])
+		if sel, ok := m.selectedChatMessage(); ok {
+			return m.openMessageMenu(sel), nil
 		}
-	case tea.KeyCtrlU:
-		m.chat.input = ""
-	case tea.KeyCtrlW:
-		trimmed := strings.TrimRight(m.chat.input, " ")
-		m.chat.input = trimmed[:strings.LastIndex(trimmed, " ")+1]
-	case tea.KeySpace:
-		m.appendChatInput(" ")
-	case tea.KeyRunes:
-		m.appendChatInput(string(msg.Runes))
+		m.focusChatInput()
+	default:
+		m.focusChatInput()
+		return m.handleChatTyping(msg)
 	}
 	return m, nil
 }
 
-func (m *DashboardModel) appendChatInput(text string) {
+func (m DashboardModel) handleChatTyping(msg tea.KeyMsg) (DashboardModel, tea.Cmd) {
+	c := &m.chat
+	text := []rune(c.input)
+	at := len(text) - c.inputTail
+
+	if msg.Type == tea.KeyRunes || msg.Type == tea.KeySpace {
+		switch typed := typedText(msg); {
+		case msg.Alt && typed == "b": // Option+← in most macOS terminals
+			c.inputTail = len(text) - wordStart(text, at)
+		case msg.Alt && typed == "f":
+			c.inputTail = len(text) - wordEnd(text, at)
+		case msg.Alt:
+		case strings.HasPrefix(typed, "/") && !msg.Paste && c.input == "":
+			return m.openChatList(typed[1:]), nil
+		default:
+			m.insertChatInput(typed)
+		}
+		return m, nil
+	}
+
+	switch msg.String() {
+	case "esc":
+		return m.openChatList(""), nil
+	case "up":
+		m.moveChatSelection(-1)
+	case "pgup":
+		m.moveChatSelection(-5)
+	case "enter":
+		return m.submitChatInput()
+	case "left":
+		c.inputTail = minInt(c.inputTail+1, len(text))
+	case "right":
+		c.inputTail = maxInt(c.inputTail-1, 0)
+	case "alt+left", "ctrl+left":
+		c.inputTail = len(text) - wordStart(text, at)
+	case "alt+right", "ctrl+right":
+		c.inputTail = len(text) - wordEnd(text, at)
+	case "home", "ctrl+a":
+		c.inputTail = len(text)
+	case "end", "ctrl+e":
+		c.inputTail = 0
+	case "backspace":
+		if at > 0 {
+			c.setInput(string(text[:at-1])+string(text[at:]), c.inputTail)
+		}
+	case "delete":
+		if at < len(text) {
+			c.setInput(string(text[:at])+string(text[at+1:]), c.inputTail-1)
+		}
+	case "alt+backspace", "ctrl+w":
+		c.setInput(string(text[:wordStart(text, at)])+string(text[at:]), c.inputTail)
+	case "ctrl+u":
+		c.setInput(string(text[at:]), c.inputTail)
+	case "ctrl+k":
+		c.setInput(string(text[:at]), 0)
+	}
+	return m, nil
+}
+
+// typedText returns the text of a rune or space key press.
+func typedText(msg tea.KeyMsg) string {
+	if msg.Type == tea.KeySpace {
+		return " "
+	}
+	return string(msg.Runes)
+}
+
+func (c *chatState) setInput(text string, tail int) {
+	c.input, c.inputTail = text, tail
+}
+
+func wordStart(text []rune, at int) int {
+	for at > 0 && text[at-1] == ' ' {
+		at--
+	}
+	for at > 0 && text[at-1] != ' ' {
+		at--
+	}
+	return at
+}
+
+func wordEnd(text []rune, at int) int {
+	for at < len(text) && text[at] == ' ' {
+		at++
+	}
+	for at < len(text) && text[at] != ' ' {
+		at++
+	}
+	return at
+}
+
+// insertChatInput writes text at the cursor, up to the message length limit.
+func (m *DashboardModel) insertChatInput(text string) {
 	limit := m.chat.maxChars
 	if limit <= 0 {
 		limit = chatDefaultMaxChars
 	}
-	r := []rune(m.chat.input + chat.Clean(text))
-	if len(r) > limit {
-		r = r[:limit]
+	old, added := []rune(m.chat.input), []rune(chat.Clean(text))
+	if free := maxInt(limit-len(old), 0); len(added) > free {
+		added = added[:free]
 		m.setStatus(chatErrorText("too_long", ""), true)
 	} else {
 		m.setStatus("", false)
 	}
-	m.chat.input = string(r)
+	at := len(old) - m.chat.inputTail
+	m.chat.input = string(old[:at]) + string(added) + string(old[at:])
 }
 
 func (m DashboardModel) submitChatInput() (DashboardModel, tea.Cmd) {
@@ -667,44 +877,22 @@ func (m DashboardModel) submitChatInput() (DashboardModel, tea.Cmd) {
 	if text == "" {
 		return m, nil
 	}
-	fields := strings.Fields(text)
-	switch {
-	case fields[0] == "/leave":
-		return m.leaveChat()
-	case fields[0] == "/blocked":
-		m.chat.input = ""
-		if len(m.chat.blocked) == 0 {
-			m.setStatus(i18n.T("chat.blocked_none"), false)
-		} else {
-			m.setStatus(i18n.T("chat.blocked_list", strings.Join(m.chat.blocked, ", ")), false)
-		}
-		return m, nil
-	case fields[0] == "/room" && len(fields) == 1:
-		m.chat.input = ""
-		return m.showChatView("")
-	case fields[0] == "/dm" && len(fields) == 2:
-		m.chat.input = ""
-		return m.showChatView(strings.TrimPrefix(fields[1], "@"))
-	case strings.HasPrefix(text, "/") && !((fields[0] == "/block" || fields[0] == "/unblock") && len(fields) == 2):
-		m.setStatus(i18n.T("chat.err.command"), true)
-		return m, nil
-	}
 	if m.chat.phase != chatOnline {
 		m.setStatus(i18n.T("chat.err.not_connected"), true)
 		return m, nil
 	}
 
-	m.chat.input = ""
+	m.chat.setInput("", 0)
 	m.setStatus("", false)
-	if strings.HasPrefix(text, "/") {
-		return m, m.sendChat(chat.Command{Type: fields[0][1:], Login: strings.TrimPrefix(fields[1], "@")})
-	}
 	lastSent := map[string]string{}
 	for k, v := range m.chat.lastSent {
 		lastSent[k] = v
 	}
 	lastSent[m.chat.view] = text
 	m.chat.lastSent = lastSent
+	if room := viewRoom(m.chat.view); room != "" {
+		return m, m.sendChat(chat.Command{Type: "send", Room: room, Body: text})
+	}
 	if m.chat.view != "" {
 		return m, m.sendChat(chat.Command{Type: "dm", Login: m.chat.view, Body: text})
 	}
@@ -735,62 +923,6 @@ func (m DashboardModel) leaveChat() (DashboardModel, tea.Cmd) {
 	}
 }
 
-func (m DashboardModel) handleChatBrowsing(msg tea.KeyMsg) (_ DashboardModel, _ tea.Cmd, handled bool) {
-	key := msg.String()
-	switch key {
-	case "esc", "i", "enter":
-		m.chat.typing = true
-	case "up", "k":
-		m.moveChatSelection(-1)
-	case "down", "j":
-		m.moveChatSelection(1)
-	case "pgup":
-		m.moveChatSelection(-5)
-	case "pgdown":
-		m.moveChatSelection(5)
-	case "c":
-		if sel, ok := m.selectedChatMessage(); ok && m.chat.view == "" {
-			next, cmd := m.showChatView(sel.Login)
-			return next, cmd, true
-		}
-	case "b", "x", "d":
-		sel, ok := m.selectedChatMessage()
-		if !ok || m.chat.phase != chatOnline {
-			return m, nil, true
-		}
-		own := sel.Login == m.chat.login
-		switch {
-		case key == "d" && !own:
-			m.setStatus(i18n.T("chat.err.not_yours"), true)
-		case key == "d":
-			m.chat.confirm = "delete"
-			m.setStatus(i18n.T("chat.confirm.delete"), false)
-		case own:
-			m.setStatus(chatErrorText("self", ""), true)
-		default:
-			m.chat.confirm = map[string]string{"b": "block", "x": "report"}[key]
-			m.setStatus(i18n.T("chat.confirm."+m.chat.confirm, sel.Login), false)
-		}
-	default:
-		return m, nil, false
-	}
-	return m, nil, true
-}
-
-func (m DashboardModel) finishChatConfirm(yes bool) (DashboardModel, tea.Cmd) {
-	action := m.chat.confirm
-	m.chat.confirm = ""
-	m.setStatus("", false)
-	sel, ok := m.selectedChatMessage()
-	if !yes || !ok || m.chat.phase != chatOnline {
-		return m, nil
-	}
-	if action == "report" || action == "delete" {
-		return m, m.sendChat(chat.Command{Type: action, MessageID: sel.ID})
-	}
-	return m, m.sendChat(chat.Command{Type: "block", Login: sel.Login})
-}
-
 func (m DashboardModel) selectedChatIndex() int {
 	for i, msg := range m.viewMessages() {
 		if msg.ID == m.chat.selectedID {
@@ -813,12 +945,13 @@ func (m *DashboardModel) moveChatSelection(delta int) {
 	n := len(msgs)
 	i := m.selectedChatIndex()
 	if n == 0 || (delta > 0 && i == n-1) {
-		m.chat.typing = true
+		m.focusChatInput()
 		return
 	}
 	if i < 0 {
 		i = n
 	}
+	m.chat.typing = false
 	m.chat.selectedID = msgs[clampInt(i+delta, 0, n-1)].ID
 }
 
@@ -852,7 +985,11 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 	if m.chat.campus != "" {
 		title = m.chat.campus
 	}
-	if m.chat.view != "" {
+	room := viewRoom(m.chat.view)
+	switch {
+	case room != "":
+		title = m.chat.view
+	case m.chat.view != "":
 		title = "@" + m.chat.view
 	}
 	var state string
@@ -861,13 +998,15 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 		switch {
 		case m.chat.view == "":
 			state = okStyle.Render("●") + " " + mutedStyle.Render(i18n.T("chat.online", len(m.chat.online)))
+		case room != "":
+			state = okStyle.Render("●") + " " + mutedStyle.Render(i18n.T("chat.room_members", len(m.chat.members[room]), len(m.viewOnline())))
 		case containsString(m.chat.online, m.chat.view):
 			state = okStyle.Render("●") + " " + mutedStyle.Render(i18n.T("tui.label.online"))
 		default:
 			state = mutedStyle.Render("○ " + i18n.T("tui.label.offline"))
 		}
 		if width < 80 && m.chatUnreadTotal() > 0 {
-			state += "  " + accentStyle.Render(strings.TrimSpace(chatBadge(m.chatUnreadTotal(), m.mentionedUnread()))+" Ctrl+N")
+			state += "  " + accentStyle.Render(strings.TrimSpace(chatBadge(m.chatUnreadTotal(), m.mentionedAnywhere()))+" Esc")
 		}
 	case chatStopped, chatWaitingRetry:
 		state = errStyle.Render("● " + chatConnectionErrorText(m.chat.err))
@@ -884,7 +1023,12 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 	if sidebar {
 		feedWidth = width - chatSidebarWidth - 3
 	}
-	feed := m.renderChatFeed(feedWidth, rows, accentStyle, boldStyle, mutedStyle)
+	menu := m.renderChatMenu(feedWidth, rows, accentStyle, boldStyle, mutedStyle)
+	feed := m.renderChatFeed(feedWidth, rows-len(menu), accentStyle, boldStyle, mutedStyle)
+	for len(menu) > 0 && len(feed) < rows-len(menu) {
+		feed = append(feed, "")
+	}
+	feed = append(feed, menu...)
 	var side []string
 	if sidebar {
 		side = m.renderChatSidebar(rows, accentStyle, boldStyle, mutedStyle)
@@ -907,8 +1051,8 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 
 // renderChatSidebar lists the room and conversations, then who is online.
 func (m DashboardModel) renderChatSidebar(rows int, accentStyle, boldStyle, mutedStyle lipgloss.Style) []string {
-	entry := func(label, view string, unread int) string {
-		badge := chatBadge(unread, view == "" && m.mentionedUnread())
+	entry := func(label, view string, unread int, mentioned bool) string {
+		badge := chatBadge(unread, mentioned)
 		text := truncateRunes(label, chatSidebarWidth-2-len(badge)) + badge
 		switch {
 		case view == m.chat.view:
@@ -919,28 +1063,37 @@ func (m DashboardModel) renderChatSidebar(rows int, accentStyle, boldStyle, mute
 		return "  " + text
 	}
 
-	side := []string{entry(i18n.T("chat.room"), "", m.chat.unread)}
+	side := []string{entry(i18n.T("chat.room"), "", m.chat.unread, m.mentionedOnCampus())}
+	limit := maxInt(rows/3, 1)
+	rooms := m.joinedRooms()
+	for i, r := range rooms {
+		if i == limit {
+			side = append(side, mutedStyle.Render(fmt.Sprintf("  +%d", len(rooms)-i)))
+			break
+		}
+		side = append(side, entry("#"+r.Slug, roomView(r.Slug), r.Unread, r.Mentioned))
+	}
 	threads := m.chat.threads
-	listed := m.chat.view == ""
+	listed := m.chat.view == "" || viewRoom(m.chat.view) != ""
 	for _, t := range threads {
 		listed = listed || t.Login == m.chat.view
 	}
 	if !listed {
 		threads = append([]chat.Thread{{Login: m.chat.view}}, threads...)
 	}
-	maxThreads := maxInt(rows/2-1, 1)
 	for i, t := range threads {
-		if i == maxThreads {
+		if i == limit {
 			side = append(side, mutedStyle.Render(fmt.Sprintf("  +%d", len(threads)-i)))
 			break
 		}
-		side = append(side, entry("@"+t.Login, t.Login, t.Unread))
+		side = append(side, entry("@"+t.Login, t.Login, t.Unread, false))
 	}
 
-	side = append(side, mutedStyle.Render(truncateRunes("─ "+i18n.T("chat.online", len(m.chat.online)), chatSidebarWidth)))
-	for i, login := range m.chat.online {
-		if len(side) == rows-1 && len(m.chat.online)-i > 1 {
-			side = append(side, mutedStyle.Render(fmt.Sprintf("  +%d", len(m.chat.online)-i)))
+	online := m.viewOnline()
+	side = append(side, mutedStyle.Render(truncateRunes("─ "+i18n.T("chat.online", len(online)), chatSidebarWidth)))
+	for i, login := range online {
+		if len(side) == rows-1 && len(online)-i > 1 {
+			side = append(side, mutedStyle.Render(fmt.Sprintf("  +%d", len(online)-i)))
 			break
 		}
 		side = append(side, mutedStyle.Render("  "+truncateRunes(login, chatSidebarWidth-2)))
@@ -948,22 +1101,52 @@ func (m DashboardModel) renderChatSidebar(rows int, accentStyle, boldStyle, mute
 	return side
 }
 
-func (m DashboardModel) renderChatInput(width int, accentStyle, mutedStyle lipgloss.Style) []string {
-	prompt := " > "
-	if !m.chat.typing {
-		return []string{mutedStyle.Render(truncateRunes(prompt+m.chat.input, width))}
+// viewOnline returns who is online, limited to the members when a project room is open.
+func (m DashboardModel) viewOnline() []string {
+	room := viewRoom(m.chat.view)
+	if room == "" {
+		return m.chat.online
 	}
-	if m.chat.input == "" {
-		placeholder := i18n.T("chat.placeholder")
-		if m.chat.view != "" {
-			placeholder = i18n.T("chat.placeholder_dm", m.chat.view)
+	var out []string
+	for _, login := range m.chat.members[room] {
+		if containsString(m.chat.online, login) {
+			out = append(out, login)
 		}
+	}
+	return out
+}
+
+func (m DashboardModel) renderChatInput(width int, accentStyle, mutedStyle lipgloss.Style) []string {
+	const prompt = " > "
+	text, tail, placeholder := m.chat.input, m.chat.inputTail, i18n.T("chat.placeholder")
+	switch {
+	case m.chat.menu.kind == chatMenuChats:
+		text, tail, placeholder = m.chat.menu.query, 0, i18n.T("chat.menu.search")
+	case !m.chat.typing:
+		return []string{mutedStyle.Render(truncateRunes(prompt+text, width))}
+	case viewRoom(m.chat.view) != "":
+		placeholder = i18n.T("chat.placeholder_room", m.chat.view)
+	case m.chat.view != "":
+		placeholder = i18n.T("chat.placeholder_dm", m.chat.view)
+	}
+	if text == "" {
 		return []string{accentStyle.Render(prompt) + "█" + mutedStyle.Render(truncateRunes(" "+placeholder, maxInt(width-5, 0)))}
 	}
-	wrapped := strings.Split(ansi.Hardwrap(m.chat.input+"█", maxInt(width-4, 10), true), "\n")
-	if len(wrapped) > 3 {
-		wrapped = wrapped[len(wrapped)-3:]
+
+	wrap := func(s string) []string { return strings.Split(ansi.Hardwrap(s, maxInt(width-4, 10), true), "\n") }
+	r := []rune(text)
+	at := len(r) - tail
+	cursor, after := "█", ""
+	if tail > 0 {
+		cursor, after = string(r[at]), string(r[at+1:])
 	}
+	cursorRow := len(wrap(string(r[:at])+cursor)) - 1
+	if tail > 0 {
+		cursor = "\x1b[7m" + cursor + "\x1b[27m" // written directly so it stays visible without colors
+	}
+	wrapped := wrap(string(r[:at]) + cursor + after)
+	start := clampInt(cursorRow-2, 0, maxInt(len(wrapped)-3, 0))
+	wrapped = wrapped[start:minInt(start+3, len(wrapped))]
 	for i := range wrapped {
 		if i == 0 {
 			wrapped[i] = accentStyle.Render(prompt) + wrapped[i]
@@ -1021,6 +1204,9 @@ func (m DashboardModel) renderChatFeed(width, rows int, accentStyle, boldStyle, 
 		}
 	}
 
+	if rows <= 0 {
+		return nil
+	}
 	start := maxInt(0, len(lines)-rows)
 	if selStart >= 0 && selStart < start {
 		start = selStart
@@ -1043,21 +1229,17 @@ func (m DashboardModel) chatKeyHints() []tuiKeyHint {
 		return []tuiKeyHint{{"Enter", i18n.T("chat.key.join")}, tabs, quit}
 	case m.chat.phase == chatStopped:
 		return []tuiKeyHint{{"r", i18n.T("tui.key.refresh")}, tabs, quit}
-	case m.chat.confirm != "":
-		return []tuiKeyHint{{"y", i18n.T("chat.key.yes")}, {"Esc", i18n.T("chat.key.cancel")}}
-	case m.chat.typing:
-		return []tuiKeyHint{{"Enter", i18n.T("chat.key.send")}, {"Esc", i18n.T("chat.key.browse")}, {"Ctrl+N", i18n.T("chat.key.next")}, tabs, {"/leave", i18n.T("chat.key.leave")}}
+	case m.chat.menu.kind != chatMenuNone:
+		return []tuiKeyHint{{"↑↓", i18n.T("tui.key.select")}, {"Enter", i18n.T("chat.key.pick")}, {"Esc", i18n.T("chat.key.back")}}
+	case !m.chat.typing:
+		return []tuiKeyHint{{"↑↓", i18n.T("tui.key.select")}, {"Enter", i18n.T("chat.key.options")}, {"Esc", i18n.T("chat.key.back")}}
 	}
 	return []tuiKeyHint{
-		{"i", i18n.T("chat.key.write")},
-		{"↑↓", i18n.T("tui.key.select")},
-		{"c", i18n.T("chat.key.dm")},
-		{"d", i18n.T("chat.key.delete")},
-		{"b", i18n.T("chat.key.block")},
-		{"x", i18n.T("chat.key.report")},
-		{"o", i18n.T("tui.key.open")},
+		{"Enter", i18n.T("chat.key.send")},
+		{"Esc", i18n.T("chat.key.chats")},
+		{"↑", i18n.T("chat.key.messages")},
 		tabs,
-		quit,
+		{"Ctrl+C", i18n.T("tui.key.quit")},
 	}
 }
 

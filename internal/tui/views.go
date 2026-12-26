@@ -42,7 +42,7 @@ func (m DashboardModel) renderTabBar(width int) string {
 			i18n.T("tui.tab.chat"),
 		}
 	}
-	titles[tabChat] += chatBadge(m.chatUnreadTotal(), m.mentionedUnread())
+	titles[tabChat] += chatBadge(m.chatUnreadTotal(), m.mentionedAnywhere())
 
 	var tabs []string
 	for i, t := range titles {
@@ -131,6 +131,7 @@ func (m DashboardModel) renderFooterKeyBar(width int) string {
 			{"↑↓", i18n.T("tui.key.select")},
 			{"/", i18n.T("tui.key.search")},
 			{"f", i18n.T("tui.key.filter")},
+			{"c", i18n.T("chat.key.room")},
 			{"o", i18n.T("tui.key.open")},
 			{"r", i18n.T("tui.key.refresh")},
 			{"?", i18n.T("tui.key.help")},
@@ -845,7 +846,7 @@ func (m DashboardModel) renderHelpOverlay(width, bodyHeight int) []string {
 		{"f", i18n.T("tui.help.filter")},
 		{"h", i18n.T("tui.help.history")},
 		{"Enter / Space", i18n.T("tui.help.event_toggle")},
-		{"Esc / d / b / x", i18n.T("tui.help.chat")},
+		{"Esc · ↑ · Enter", i18n.T("tui.help.chat")},
 		{"o", i18n.T("tui.help.open")},
 		{"r", i18n.T("tui.help.refresh")},
 		{"?", i18n.T("tui.help.toggle")},

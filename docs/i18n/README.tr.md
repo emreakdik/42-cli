@@ -53,7 +53,7 @@ Tarayıcıda 42 Intra onay sayfası açılır — elle OAuth uygulaması oluştu
 
 - **Tam Ekran TUI Dashboard (`intra`):** Profilin & ASCII logtime ısı haritan, projelerin, değerlendirme & slotların, kampüs etkinlikleri, canlı cluster haritası ve kampüs sohbetini tek ekranda toplayan 6 sekmeli sade arayüz.
 - **Canlı Kampüs Cluster Haritası (`intra cluster`):** Kampüsünde kimin hangi masada oturduğunu gör. Terminal boyutuna otomatik uyum sağlar, kendi masanı ve aradığın arkadaşlarını vurgular; `Enter` ile profil kartını, `o` ile Intra sayfasını açar.
-- **Kampüs Sohbeti & Özel Mesaj (`intra chat`):** Her kampüse, isteyenin katıldığı tek ortak oda ve birebir mesajlaşma; engelleme ve bildirme hazır. Cluster haritasında veya takım arkadaşı bulucuda birinin üstündeyken `c` ile yaz; o da sohbete katıldıysa mesajını alır. Oda mesajları 24 saat, özel mesajlar 7 gün sonra silinir. Hiçbiri uçtan uca şifreli değildir. Tek tıkla giriş gerektirir.
+- **Kampüs Sohbeti & Özel Mesaj (`intra chat`):** Her kampüse, isteyenin katıldığı tek ortak oda birebir mesajlaşma ve kayıtlı olduğun projelerin odaları; engelleme ve bildirme hazır. Cluster haritasında veya takım arkadaşı bulucuda birinin üstündeyken `c` ile yaz; o da sohbete katıldıysa mesajını alır. Projelerde `c` (takım arkadaşı bulucuda `p`) proje odasını açar. Kampüs odası mesajları 24 saat, proje odası ve özel mesajlar 7 gün sonra silinir. Hiçbiri uçtan uca şifreli değildir. Tek tıkla giriş gerektirir.
 - **Grup Projesi Takım Arkadaşı Bulucu (`intra peers`):** Takım arkadaşı mı arıyorsun? Kampüsünde aynı grup projesine kayıtlı olup henüz takım kurmamış veya açık takımı olan öğrencileri listeler — şu an cluster'da oturanlar en üstte görünür. `Enter` ile profilini incele, `o` ile Intra'da aç.
 - **Projeler, Holy Graph & 42 Norm (`intra project`, `intra norm`):** Aktif projelerini gör, Holy Graph halkanda açabileceğin sıradaki projeleri (`42next` & `42cursus`) listele, Vogsphere repolarını klonla, subject ve resmi 42 Norm PDF'lerini aç.
 - **Görsel Slot Takvimi & Değerlendirmeler (`intra slot`, `intra eval`):** 7 günlük interaktif takvimle veya `intra slot open +1h 2h` gibi pratik kısayollarla slot aç/kapat; değerlendireceğin arkadaşının reposunu tek komutla klonla.
@@ -70,6 +70,7 @@ intra                           # 6 sekmeli etkileşimli TUI dashboard'u aç
 intra dashboard                 # Açık alt komut (kısayollar: ui, tui)
 intra chat                      # Kampüs sohbet odasını aç
 intra chat <login>              # Kampüsündeki birine özel mesaj at
+intra chat -p minishell         # Kayıtlı olduğun bir projenin odasını aç
 ```
 
 ### Kampüs Cluster Haritası
@@ -149,8 +150,9 @@ Her komutta kullanılabilen genel bayraklar: `--no-cache` · `--json` · `--debu
 | `m` / `Home` | Cluster sekmesinde kendi masana zıpla |
 | `/` · `f` · `h` | Ara (Projeler/Etkinlikler) · Proje filtresi · Eval geçmişi |
 | `Enter` | Profil kartını aç (Cluster/Peers) veya seçili etkinliğe kayıt/iptal |
-| `c` · `Ctrl+N` / `Ctrl+P` | Seçili öğrenciye mesaj at (Cluster/Peers/Chat) · Sonraki / önceki sohbet (Chat) |
-| `Esc` → `d` | Kendi mesajını herkesten sil (Chat). Odada birinden bahsetmek için `@login` yaz |
+| `c` | Seçili öğrenciye mesaj at (Cluster/Peers) veya seçili projenin odasını aç (Projeler) |
+| `Esc` | Chat: sohbet listesi. Kişi veya proje bulmak için yaz; engeli kaldırma ve ayrılma da burada |
+| `↑` → `Enter` | Chat: mesaj seç; yazarına mesaj at, engelle, bildir veya kendi mesajını sil. Birinden bahsetmek için `@login` yaz |
 | `o` | Aktif profil, proje, etkinlik veya öğrenciyi tarayıcıda aç |
 | `r` | Aktif görünümü yenile |
 | `?` · `q` | Yardım · Çıkış |

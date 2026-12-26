@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 // Campus chat: one CampusRoom Durable Object per 42 campus, reached over a WebSocket.
-// It holds the shared room and the direct messages between members of that campus.
+// It holds the shared room, the project rooms and the direct messages of that campus.
 // Identity and campus always come from 42 Intra (never from the client).
 
 const DEFAULT_FT_API_BASE = "https://api.intra.42.fr";
@@ -18,6 +18,8 @@ const MAX_FRAME_CHARS = 4096;
 const MAX_SOCKETS_PER_USER = 3;
 const MAX_BLOCKS_PER_USER = 500;
 const MAX_THREADS = 50;
+const MAX_PROJECTS = 60;
+const ACTIVE_STATUSES = new Set(["in_progress", "searching_a_group", "creating_group", "waiting_for_correction"]);
 
 const SEND_LIMIT = { max: 5, windowMs: 10_000 };
 const FRAME_LIMIT = { max: 30, windowMs: 10_000 };
@@ -128,6 +130,7 @@ async function resolveIdentity(token, env, ctx) {
     login: String(me.login).toLowerCase(),
     campus_id: campus.id,
     campus_name: String(campus.name || ""),
+    projects: projectRooms(me.projects_users),
   };
   const ttl = Math.min(IDENTITY_TTL_SECONDS, Number(info.expires_in_seconds) || 0);
   if (ttl > 0) {
@@ -138,6 +141,24 @@ async function resolveIdentity(token, env, ctx) {
     );
   }
   return identity;
+}
+
+// The project rooms a user may enter: one per project they are or were registered for, current
+// ones first. The classic and "42next" versions of a project share a room.
+function projectRooms(projectsUsers) {
+  const rooms = new Map();
+  for (const pu of Array.isArray(projectsUsers) ? projectsUsers : []) {
+    const slug = roomSlug(pu.project?.slug);
+    if (!slug || pu.project.parent_id) continue;
+    const active = ACTIVE_STATUSES.has(pu.status) || Boolean(rooms.get(slug)?.active);
+    rooms.set(slug, { slug, name: cleanBody(pu.project.name).slice(0, 60) || slug, active });
+  }
+  return [...rooms.values()].sort((a, b) => Number(b.active) - Number(a.active)).slice(0, MAX_PROJECTS);
+}
+
+function roomSlug(v) {
+  const slug = typeof v === "string" ? v.trim().toLowerCase().replace(/^(42cursus|42next|c-piscine)-/, "") : "";
+  return /^[a-z0-9][a-z0-9_.-]{0,63}$/.test(slug) ? slug : "";
 }
 
 function ftGet(url, token) {
@@ -165,8 +186,17 @@ export class CampusRoom extends DurableObject {
       CREATE TABLE IF NOT EXISTS messages (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         user_id INTEGER NOT NULL, login TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL,
-        to_id INTEGER, to_login TEXT -- NULL for the shared room, set for direct messages
+        to_id INTEGER, to_login TEXT,  -- set for direct messages only
+        room TEXT NOT NULL DEFAULT ''  -- project slug, or '' for the campus room and direct messages
       );
+      CREATE INDEX IF NOT EXISTS messages_room ON messages (room, id);
+      -- Project rooms each member may enter, refreshed from 42 on every connect.
+      CREATE TABLE IF NOT EXISTS projects (
+        user_id INTEGER NOT NULL, slug TEXT NOT NULL, name TEXT NOT NULL, active INTEGER NOT NULL,
+        joined INTEGER NOT NULL DEFAULT 0, last_read INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, slug)
+      );
+      CREATE INDEX IF NOT EXISTS projects_slug ON projects (slug, joined);
       CREATE INDEX IF NOT EXISTS messages_from_to ON messages (user_id, to_id);
       CREATE INDEX IF NOT EXISTS messages_to_from ON messages (to_id, user_id);
       -- People who joined the chat and have not left; only they can receive direct messages.
@@ -186,7 +216,7 @@ export class CampusRoom extends DurableObject {
       CREATE TABLE IF NOT EXISTS reports (
         message_id INTEGER NOT NULL, reporter_id INTEGER NOT NULL, reporter_login TEXT NOT NULL,
         author_id INTEGER NOT NULL, author_login TEXT NOT NULL, body TEXT NOT NULL, ts INTEGER NOT NULL,
-        is_dm INTEGER NOT NULL,
+        is_dm INTEGER NOT NULL, room TEXT NOT NULL,
         PRIMARY KEY (message_id, reporter_id)
       );
       CREATE TABLE IF NOT EXISTS bans (user_id INTEGER PRIMARY KEY, until INTEGER NOT NULL);
@@ -203,6 +233,7 @@ export class CampusRoom extends DurableObject {
     const mine = this.socketsOf(id.user_id);
     mine.sort((a, b) => a.deserializeAttachment().since - b.deserializeAttachment().since);
     this.sql.exec("INSERT OR REPLACE INTO members VALUES (?, ?, ?)", id.user_id, id.login, Date.now());
+    this.syncProjects(id.user_id, id.projects || []);
     await this.scheduleCleanup();
 
     const { 0: client, 1: server } = new WebSocketPair();
@@ -217,6 +248,7 @@ export class CampusRoom extends DurableObject {
       messages: this.historyFor(id.user_id),
       blocked: this.blockedLogins(id.user_id),
       threads: this.threadsFor(id.user_id),
+      rooms: this.roomsFor(id.user_id, id.login),
       retention_hours: this.retentionMs / 3_600_000,
       dm_retention_hours: this.dmRetentionMs / 3_600_000,
       max_chars: MAX_BODY_CHARS,
@@ -252,10 +284,14 @@ export class CampusRoom extends DurableObject {
       case "send":
       case "dm":
         return this.onSend(ws, me, msg);
+      case "join":
+        return this.onJoinRoom(ws, me, msg);
+      case "part":
+        return this.onPartRoom(ws, me, msg);
       case "open":
         return this.onOpen(ws, me, msg);
       case "read":
-        return this.onRead(me, msg);
+        return msg.room ? this.onReadRoom(me, msg) : this.onRead(me, msg);
       case "leave":
         return this.onLeave(me);
       case "block":
@@ -271,9 +307,12 @@ export class CampusRoom extends DurableObject {
   }
 
   async onSend(ws, me, msg) {
+    const room = msg.type === "send" && msg.room ? roomSlug(msg.room) : "";
+    // Echoed in errors so the client can put refused text back where it was written.
+    const target = msg.type === "dm" ? { login: normalizeLogin(msg.login) } : room ? { room } : {};
     const body = cleanBody(msg.body);
     if (!body) return send(ws, { type: "error", code: "empty" });
-    if ([...body].length > MAX_BODY_CHARS) return send(ws, { type: "error", code: "too_long", login: msg.type === "dm" ? normalizeLogin(msg.login) : undefined });
+    if ([...body].length > MAX_BODY_CHARS) return send(ws, { type: "error", code: "too_long", ...target });
 
     let to = null;
     if (msg.type === "dm") {
@@ -284,11 +323,14 @@ export class CampusRoom extends DurableObject {
       if (this.hasBlocked(me.user_id, id)) return send(ws, { type: "error", code: "you_blocked", login });
       to = { id, login };
     }
-    if (!allow(this.sendTimes, me.user_id, SEND_LIMIT)) return send(ws, { type: "error", code: "rate_limited", login: to?.login });
+    if (msg.room && msg.type === "send" && !this.inRoom(me.user_id, room)) {
+      return send(ws, { type: "error", code: "not_in_room", room });
+    }
+    if (!allow(this.sendTimes, me.user_id, SEND_LIMIT)) return send(ws, { type: "error", code: "rate_limited", ...target });
 
     const ts = Date.now();
     const { id } = this.sql
-      .exec("INSERT INTO messages (user_id, login, body, ts, to_id, to_login) VALUES (?, ?, ?, ?, ?, ?) RETURNING id", me.user_id, me.login, body, ts, to?.id ?? null, to?.login ?? null)
+      .exec("INSERT INTO messages (user_id, login, body, ts, to_id, to_login, room) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id", me.user_id, me.login, body, ts, to?.id ?? null, to?.login ?? null, room)
       .one();
     if (to) {
       // A blocked sender gets the same echo as anyone else, so blocks are not revealed.
@@ -302,8 +344,56 @@ export class CampusRoom extends DurableObject {
     const blockers = new Set(
       this.sql.exec("SELECT blocker_id FROM blocks WHERE blocked_id = ?", me.user_id).toArray().map((r) => r.blocker_id),
     );
-    this.broadcast({ type: "message", message: { id, login: me.login, body, ts } }, { skipUsers: blockers });
+    if (room) {
+      const event = { type: "message", message: { id, login: me.login, body, ts, room } };
+      for (const userID of this.roomMemberIDs(room)) {
+        if (!blockers.has(userID)) for (const s of this.socketsOf(userID)) send(s, event);
+      }
+    } else {
+      this.broadcast({ type: "message", message: { id, login: me.login, body, ts } }, { skipUsers: blockers });
+    }
     await this.scheduleCleanup();
+  }
+
+  // Joins a project room (or reopens it) and returns its history.
+  onJoinRoom(ws, me, msg) {
+    const room = roomSlug(msg.room);
+    const row = this.sql.exec("SELECT joined FROM projects WHERE user_id = ? AND slug = ?", me.user_id, room).toArray()[0];
+    if (!row) return send(ws, { type: "error", code: "not_registered", room });
+    if (!row.joined) {
+      this.sql.exec("UPDATE projects SET joined = 1 WHERE user_id = ? AND slug = ?", me.user_id, room);
+      this.sendRooms(me);
+      this.sendRoomMembers(room);
+    }
+    send(ws, { type: "room", room, messages: this.historyFor(me.user_id, room), members: this.roomMembers(room) });
+  }
+
+  onPartRoom(ws, me, msg) {
+    const room = roomSlug(msg.room);
+    if (!this.inRoom(me.user_id, room)) return send(ws, { type: "error", code: "not_in_room", room });
+    this.sql.exec("UPDATE projects SET joined = 0 WHERE user_id = ? AND slug = ?", me.user_id, room);
+    this.sendRooms(me);
+    this.sendRoomMembers(room);
+  }
+
+  onReadRoom(me, msg) {
+    const room = roomSlug(msg.room);
+    const { id } = this.sql.exec("SELECT MAX(id) AS id FROM messages WHERE room = ? AND id <= ?", room, Number(msg.message_id) || 0).one();
+    if (!room || id === null) return;
+    this.sql.exec("UPDATE projects SET last_read = MAX(last_read, ?) WHERE user_id = ? AND slug = ?", id, me.user_id, room);
+    for (const s of this.socketsOf(me.user_id)) send(s, { type: "read", room });
+  }
+
+  sendRooms(me) {
+    const event = { type: "rooms", rooms: this.roomsFor(me.user_id, me.login) };
+    for (const s of this.socketsOf(me.user_id)) send(s, event);
+  }
+
+  sendRoomMembers(room) {
+    const event = { type: "room_members", room, members: this.roomMembers(room) };
+    for (const userID of this.roomMemberIDs(room)) {
+      for (const s of this.socketsOf(userID)) send(s, event);
+    }
   }
 
   onOpen(ws, me, msg) {
@@ -335,7 +425,10 @@ export class CampusRoom extends DurableObject {
 
   // Leaving removes the member, so nobody can start or continue a direct conversation with them.
   onLeave(me) {
+    const rooms = this.sql.exec("SELECT slug FROM projects WHERE user_id = ? AND joined = 1", me.user_id).toArray();
     this.sql.exec("DELETE FROM members WHERE user_id = ?", me.user_id);
+    this.sql.exec("DELETE FROM projects WHERE user_id = ?", me.user_id);
+    for (const { slug } of rooms) this.sendRoomMembers(slug);
     for (const s of this.socketsOf(me.user_id)) closeQuietly(s, CLOSE_LEFT, "left");
   }
 
@@ -352,7 +445,7 @@ export class CampusRoom extends DurableObject {
       this.sql.exec("INSERT OR REPLACE INTO blocks VALUES (?, ?, ?)", me.user_id, target, login);
     }
     // Every open session of this user gets the refiltered history.
-    const update = this.historyEvent(me.user_id);
+    const update = this.historyEvent(me);
     for (const s of this.socketsOf(me.user_id)) send(s, update);
     send(ws, { type: "ok", action: msg.type, login });
   }
@@ -360,10 +453,17 @@ export class CampusRoom extends DurableObject {
   // Removes one of the caller's own messages for everyone. Reports already filed keep their copy.
   onDelete(ws, me, msg) {
     const row = this.sql
-      .exec("DELETE FROM messages WHERE id = ? AND user_id = ? RETURNING id, to_id", Number(msg.message_id) || 0, me.user_id)
+      .exec("DELETE FROM messages WHERE id = ? AND user_id = ? RETURNING id, to_id, room", Number(msg.message_id) || 0, me.user_id)
       .toArray()[0];
     if (!row) return send(ws, { type: "error", code: "unknown_message" });
-    if (row.to_id === null) {
+    if (row.room) {
+      for (const userID of this.roomMemberIDs(row.room)) {
+        for (const s of this.socketsOf(userID)) {
+          const { login } = s.deserializeAttachment();
+          send(s, { type: "deleted", id: row.id, rooms: this.roomsFor(userID, login) });
+        }
+      }
+    } else if (row.to_id === null) {
       this.broadcast({ type: "deleted", id: row.id });
     } else {
       for (const userID of [me.user_id, row.to_id]) {
@@ -378,16 +478,17 @@ export class CampusRoom extends DurableObject {
   async onReport(ws, me, msg) {
     const row = this.sql
       .exec(
-        `SELECT id, user_id, login, body, to_id FROM messages WHERE id = ?
-         AND ((to_id IS NULL AND ts > ?) OR ((to_id = ? OR user_id = ?) AND ts > ?))`,
+        `SELECT id, user_id, login, body, to_id, room FROM messages WHERE id = ?
+         AND ((to_id IS NULL AND room = '' AND ts > ?) OR ((to_id = ? OR user_id = ? OR room <> '') AND ts > ?))`,
         Number(msg.message_id) || 0, Date.now() - this.retentionMs, me.user_id, me.user_id, Date.now() - this.dmRetentionMs,
       )
-      .toArray()[0];
+      .toArray()
+      .filter((r) => !r.room || this.inRoom(me.user_id, r.room))[0];
     if (!row) return send(ws, { type: "error", code: "unknown_message" });
     if (row.user_id === me.user_id) return send(ws, { type: "error", code: "self" });
     this.sql.exec(
-      "INSERT OR IGNORE INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      row.id, me.user_id, me.login, row.user_id, row.login, row.body, Date.now(), row.to_id === null ? 0 : 1,
+      "INSERT OR IGNORE INTO reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      row.id, me.user_id, me.login, row.user_id, row.login, row.body, Date.now(), row.to_id === null ? 0 : 1, row.room,
     );
     send(ws, { type: "ok", action: "report", login: row.login });
     await this.scheduleCleanup();
@@ -411,13 +512,14 @@ export class CampusRoom extends DurableObject {
 
   async alarm() {
     const now = Date.now();
-    this.sql.exec("DELETE FROM messages WHERE to_id IS NULL AND ts <= ?", now - this.retentionMs);
-    this.sql.exec("DELETE FROM messages WHERE to_id IS NOT NULL AND ts <= ?", now - this.dmRetentionMs);
+    this.sql.exec("DELETE FROM messages WHERE to_id IS NULL AND room = '' AND ts <= ?", now - this.retentionMs);
+    this.sql.exec("DELETE FROM messages WHERE (to_id IS NOT NULL OR room <> '') AND ts <= ?", now - this.dmRetentionMs);
     this.sql.exec("DELETE FROM dm_reads WHERE last_id < (SELECT COALESCE(MIN(id), 9e15) FROM messages)");
     for (const s of this.openSockets()) {
       this.sql.exec("UPDATE members SET last_seen = ? WHERE user_id = ?", now, s.deserializeAttachment().user_id);
     }
     this.sql.exec("DELETE FROM members WHERE last_seen <= ?", now - MEMBER_RETENTION_MS);
+    this.sql.exec("DELETE FROM projects WHERE user_id NOT IN (SELECT user_id FROM members)");
     this.sql.exec("DELETE FROM reports WHERE ts <= ?", now - REPORT_RETENTION_MS);
     this.sql.exec("DELETE FROM bans WHERE until <= ?", now);
     await this.scheduleCleanup();
@@ -425,14 +527,14 @@ export class CampusRoom extends DurableObject {
 
   async scheduleCleanup() {
     const oldest = this.sql.exec(`SELECT
-      (SELECT MIN(ts) FROM messages WHERE to_id IS NULL) AS room,
-      (SELECT MIN(ts) FROM messages WHERE to_id IS NOT NULL) AS dm,
+      (SELECT MIN(ts) FROM messages WHERE to_id IS NULL AND room = '') AS campus,
+      (SELECT MIN(ts) FROM messages WHERE to_id IS NOT NULL OR room <> '') AS lasting,
       (SELECT MIN(ts) FROM reports) AS report,
       (SELECT MIN(last_seen) FROM members) AS member,
       (SELECT MIN(until) FROM bans) AS ban`).one();
     const due = [];
-    if (oldest.room !== null) due.push(oldest.room + this.retentionMs);
-    if (oldest.dm !== null) due.push(oldest.dm + this.dmRetentionMs);
+    if (oldest.campus !== null) due.push(oldest.campus + this.retentionMs);
+    if (oldest.lasting !== null) due.push(oldest.lasting + this.dmRetentionMs);
     if (oldest.report !== null) due.push(oldest.report + REPORT_RETENTION_MS);
     if (oldest.member !== null) due.push(oldest.member + MEMBER_RETENTION_MS);
     if (oldest.ban !== null) due.push(oldest.ban);
@@ -453,7 +555,7 @@ export class CampusRoom extends DurableObject {
     this.sql.exec("INSERT OR REPLACE INTO bans VALUES (?, ?)", userID, until);
     this.sql.exec("DELETE FROM messages WHERE user_id = ?", userID);
     for (const s of this.socketsOf(userID)) closeQuietly(s, CLOSE_BANNED, "banned");
-    for (const s of this.openSockets()) send(s, this.historyEvent(s.deserializeAttachment().user_id));
+    for (const s of this.openSockets()) send(s, this.historyEvent(s.deserializeAttachment()));
     await this.scheduleCleanup();
   }
 
@@ -463,13 +565,67 @@ export class CampusRoom extends DurableObject {
 
   // --- Helpers ---
 
-  historyEvent(userID) {
+  historyEvent({ user_id: userID, login }) {
     return {
       type: "history",
       messages: this.historyFor(userID),
       blocked: this.blockedLogins(userID),
       threads: this.threadsFor(userID),
+      rooms: this.roomsFor(userID, login),
     };
+  }
+
+  syncProjects(userID, projects) {
+    const known = new Set(projects.map((p) => p.slug));
+    for (const { slug } of this.sql.exec("SELECT slug FROM projects WHERE user_id = ?", userID).toArray()) {
+      if (!known.has(slug)) this.sql.exec("DELETE FROM projects WHERE user_id = ? AND slug = ?", userID, slug);
+    }
+    for (const p of projects) {
+      this.sql.exec(
+        `INSERT INTO projects (user_id, slug, name, active) VALUES (?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET name = excluded.name, active = excluded.active`,
+        userID, p.slug, p.name, p.active ? 1 : 0,
+      );
+    }
+  }
+
+  // Lists the rooms a user may enter, with unread and mention state for the joined ones.
+  roomsFor(userID, login) {
+    const mention = new RegExp(`(?<![\\p{L}\\p{N}_-])@${login.replace(/[^a-z0-9_]/g, "\\$&")}(?![\\p{L}\\p{N}_-])`, "iu");
+    return this.sql
+      .exec("SELECT slug, name, active, joined, last_read FROM projects WHERE user_id = ? ORDER BY active DESC, slug", userID)
+      .toArray()
+      .map((r) => {
+        const unread = !r.joined ? [] : this.sql
+          .exec(
+            `SELECT body FROM messages WHERE room = ? AND id > ? AND ts > ? AND user_id <> ?
+             AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?) ORDER BY id DESC LIMIT ?`,
+            r.slug, r.last_read, Date.now() - this.dmRetentionMs, userID, userID, HISTORY_LIMIT,
+          )
+          .toArray();
+        return {
+          slug: r.slug,
+          name: r.name,
+          active: r.active === 1,
+          joined: r.joined === 1,
+          unread: unread.length,
+          mentioned: unread.some((m) => mention.test(m.body)),
+        };
+      });
+  }
+
+  inRoom(userID, room) {
+    return this.sql.exec("SELECT 1 FROM projects WHERE user_id = ? AND slug = ? AND joined = 1", userID, room).toArray().length > 0;
+  }
+
+  roomMemberIDs(room) {
+    return this.sql.exec("SELECT user_id FROM projects WHERE slug = ? AND joined = 1", room).toArray().map((r) => r.user_id);
+  }
+
+  roomMembers(room) {
+    return this.sql
+      .exec("SELECT m.login FROM projects p JOIN members m USING (user_id) WHERE p.slug = ? AND p.joined = 1 ORDER BY m.login", room)
+      .toArray().map((r) => r.login);
   }
 
   threadsFor(userID) {
@@ -507,13 +663,13 @@ export class CampusRoom extends DurableObject {
     return this.sql.exec("SELECT 1 FROM blocks WHERE blocker_id = ? AND blocked_id = ?", blockerID, blockedID).toArray().length > 0;
   }
 
-  historyFor(userID) {
+  historyFor(userID, room = "") {
     return this.sql
       .exec(
-        `SELECT id, login, body, ts FROM messages
-         WHERE to_id IS NULL AND ts > ? AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
+        `SELECT id, login, body, ts, room FROM messages
+         WHERE to_id IS NULL AND room = ? AND ts > ? AND user_id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id = ?)
          ORDER BY id DESC LIMIT ?`,
-        Date.now() - this.retentionMs, userID, HISTORY_LIMIT,
+        room, Date.now() - (room ? this.dmRetentionMs : this.retentionMs), userID, HISTORY_LIMIT,
       )
       .toArray()
       .reverse();

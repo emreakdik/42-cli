@@ -153,7 +153,7 @@ describe("campus chat", { concurrency: true }, () => {
     b.send({ type: "send", body: "one" });
     await a.next("message");
     a.send({ type: "block", login: "BOB" });
-    assert.deepEqual(await a.next("history"), { type: "history", messages: [], blocked: ["bob"], threads: [] });
+    assert.deepEqual(await a.next("history"), { type: "history", messages: [], blocked: ["bob"], threads: [], rooms: [] });
     b.send({ type: "send", body: "two" });
     await b.next("message");
     await b.next("message");
@@ -311,6 +311,79 @@ describe("campus chat", { concurrency: true }, () => {
     assert.equal((await res.json()).reports[0].body, "typo");
   });
 
+  test("project rooms admit only registered students and keep to their members", async () => {
+    const a = connect(main.port, "alice:1:100::42cursus-minishell,libft!");
+    const b = connect(main.port, "bob:3:100::42next-minishell");
+    const c = connect(main.port, "carol:4:100::libft");
+    const d = connect(main.port, "dan:5:100::minishell"); // registered, never joins
+    const far = connect(main.port, "zed:6:101::minishell"); // another campus
+    const [wa] = await Promise.all([a, b, c, d, far].map((x) => x.next("welcome")));
+    assert.deepEqual(wa.rooms.map((r) => [r.slug, r.active, r.joined]), [["minishell", true, false], ["libft", false, false]]);
+
+    c.send({ type: "join", room: "minishell" });
+    assert.deepEqual(await c.next("error"), { type: "error", code: "not_registered", room: "minishell" });
+    a.send({ type: "send", room: "minishell", body: "x" });
+    assert.equal((await a.next("error")).code, "not_in_room");
+
+    far.send({ type: "join", room: "minishell" });
+    await far.next("room");
+    a.send({ type: "join", room: "minishell" });
+    assert.deepEqual((await a.next("room")).members, ["alice"]);
+    b.send({ type: "join", room: "42next-minishell" });
+    assert.deepEqual((await b.next("room")).members, ["alice", "bob"]);
+
+    a.send({ type: "send", room: "minishell", body: "team?" });
+    const { message } = await b.next("message");
+    assert.deepEqual([message.room, message.login, message.body], ["minishell", "alice", "team?"]);
+    c.send({ type: "report", message_id: message.id });
+    assert.equal((await c.next("error")).code, "unknown_message");
+    c.send({ type: "send", body: "campus marker" });
+    await d.next("message");
+    for (const x of [c, d, far]) assert.equal(JSON.stringify(x.queue).includes("team?"), false);
+    assert.equal((await connect(main.port, "eve:7:100").next("welcome")).messages.some((m) => m.body === "team?"), false);
+
+    b.send({ type: "part", room: "minishell" });
+    assert.equal((await b.next("rooms")).rooms[0].joined, true); // from joining
+    assert.equal((await b.next("rooms")).rooms[0].joined, false);
+    b.queue.length = 0;
+    a.send({ type: "send", room: "minishell", body: "after part" });
+    b.send({ type: "join", room: "minishell" });
+    assert.equal(b.queue.some((m) => m.type === "message"), false);
+    assert.deepEqual((await b.next("room")).messages.map((m) => m.body), ["team?", "after part"]);
+  });
+
+  test("project rooms track unread, mentions, blocks, deletion and lost registration", async () => {
+    const a = connect(main.port, "alice:1:110::minishell");
+    const b = connect(main.port, "bob:3:110::minishell");
+    await Promise.all([a, b].map((x) => x.next("welcome")));
+    for (const x of [a, b]) { x.send({ type: "join", room: "minishell" }); await x.next("room"); }
+    b.ws.close();
+    await a.next("leave");
+    const ids = [];
+    for (const body of ["one", "hey @bobby", "hey @Bob!"]) {
+      a.send({ type: "send", room: "minishell", body });
+      ids.push((await a.next("message")).message.id);
+    }
+    const b2 = connect(main.port, "bob:3:110::minishell");
+    const [room] = (await b2.next("welcome")).rooms;
+    assert.deepEqual([room.joined, room.unread, room.mentioned], [true, 3, true]);
+    a.send({ type: "delete", message_id: ids[2] });
+    const [after] = (await b2.next("deleted")).rooms;
+    assert.deepEqual([after.unread, after.mentioned], [2, false]);
+    b2.send({ type: "read", room: "minishell", message_id: ids[1] });
+    assert.equal((await b2.next("read")).room, "minishell");
+    b2.send({ type: "block", login: "alice" });
+    assert.equal((await b2.next("history")).rooms[0].unread, 0);
+    b2.send({ type: "join", room: "minishell" });
+    assert.deepEqual((await b2.next("room")).messages, []);
+
+    // Unregistering from the project on 42 removes access on the next connect.
+    const b3 = connect(main.port, "bob:3:110::libft");
+    assert.deepEqual((await b3.next("welcome")).rooms.map((r) => r.slug), ["libft"]);
+    b3.send({ type: "send", room: "minishell", body: "x" });
+    assert.equal((await b3.next("error")).code, "not_in_room");
+  });
+
   test("messages expire after the retention window", async () => {
     const a = connect(short.port, "alice:1:60");
     await a.next("welcome");
@@ -320,6 +393,11 @@ describe("campus chat", { concurrency: true }, () => {
     assert.equal((await early.next("welcome")).messages.length, 1);
     a.send({ type: "dm", login: "bob", body: "longer" });
     await a.next("dm");
+    const p = connect(short.port, "pam:6:60::minishell");
+    await p.next("welcome");
+    p.send({ type: "join", room: "minishell" });
+    p.send({ type: "send", room: "minishell", body: "longer too" });
+    await p.next("message");
     await sleep(2600);
     const late = connect(short.port, "bob:3:60");
     const mid = await late.next("welcome");

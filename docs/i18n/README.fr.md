@@ -53,7 +53,7 @@ Votre navigateur ouvre l'Intra 42 pour autoriser l'accès — aucune création m
 
 - **Tableau de bord TUI plein écran (`intra`) :** Une interface claire à 6 onglets réunissant votre profil et heatmap de logtime ASCII, vos projets, évaluations & créneaux, événements du campus, la carte des clusters en direct et le chat du campus.
 - **Carte des clusters en direct (`intra cluster`) :** Voyez qui est installé sur quel poste de votre campus. S'adapte automatiquement à la taille du terminal, met en évidence votre poste et vos amis, affiche une fiche détaillée avec `Enter` et ouvre le profil Intra avec `o`.
-- **Chat du campus & messages privés (`intra chat`) :** Un salon facultatif par campus et des messages en tête-à-tête, avec blocage et signalement intégrés. Appuyez sur `c` sur un étudiant dans la carte des clusters ou la recherche de coéquipiers pour lui écrire ; il reçoit le message s'il a lui aussi rejoint le chat. Les messages du salon sont supprimés après 24 heures, les privés après 7 jours. Rien n'est chiffré de bout en bout. Nécessite la connexion en un clic.
+- **Chat du campus & messages privés (`intra chat`) :** Un salon facultatif par campus des messages en tête-à-tête et des salons pour les projets auxquels vous êtes inscrit, avec blocage et signalement intégrés. Appuyez sur `c` sur un étudiant dans la carte des clusters ou la recherche de coéquipiers pour lui écrire ; il reçoit le message s'il a lui aussi rejoint le chat. Appuyez sur `c` sur un projet (ou `p` dans la recherche de coéquipiers) pour ouvrir son salon. Les messages du salon du campus sont supprimés après 24 heures, ceux des salons de projet et les privés après 7 jours. Rien n'est chiffré de bout en bout. Nécessite la connexion en un clic.
 - **Recherche de coéquipiers (`intra peers`) :** Besoin d'un partenaire pour un projet de groupe ? Affiche les étudiants de votre campus inscrits au même projet qui cherchent encore une équipe ou ont une équipe ouverte — les étudiants présents en cluster apparaissent en premier. Appuyez sur `Enter` pour voir le profil ou `o` pour l'ouvrir dans l'Intra.
 - **Projets, Holy Graph & Norme 42 (`intra project`, `intra norm`) :** Parcourez vos projets actifs, découvrez les prochains projets de votre anneau Holy Graph (`42next` & `42cursus`), clonez vos dépôts Vogsphere, lisez les sujets et ouvrez le PDF officiel de la Norme 42.
 - **Planificateur de créneaux & Évaluations (`intra slot`, `intra eval`) :** Ouvrez ou fermez vos créneaux dans une grille interactive sur 7 jours — ou via des raccourcis comme `intra slot open +1h 2h` — et clonez les dépôts d'évaluation en une commande.
@@ -70,6 +70,7 @@ intra                           # Lancer le tableau de bord TUI à 6 onglets
 intra dashboard                 # Commande explicite (alias : ui, tui)
 intra chat                      # Ouvrir le salon de discussion du campus
 intra chat <login>              # Écrire à un étudiant de votre campus
+intra chat -p minishell         # Ouvrir le salon d'un projet auquel vous êtes inscrit
 ```
 
 ### Carte des clusters
@@ -149,8 +150,9 @@ Options globales disponibles sur chaque commande : `--no-cache` · `--json` · `
 | `m` / `Home` | Aller directement à votre poste dans l'onglet Clusters |
 | `/` · `f` · `h` | Chercher (Projets/Événements) · Filtrer les projets · Historique des évals |
 | `Enter` | Voir la fiche profil (Clusters/Peers) ou s'inscrire/se désinscrire |
-| `c` · `Ctrl+N` / `Ctrl+P` | Écrire à l'étudiant sélectionné (Clusters/Peers/Chat) · Chat suivant / précédent (Chat) |
-| `Esc` → `d` | Supprimer votre message pour tous (Chat). Écrivez `@login` dans le salon pour mentionner quelqu'un |
+| `c` | Écrire à l'étudiant sélectionné (Clusters/Peers) ou ouvrir le salon du projet sélectionné (Projets) |
+| `Esc` | Chat : liste des chats. Tapez pour trouver une personne ou un projet ; débloquer et quitter sont ici aussi |
+| `↑` → `Enter` | Chat : choisir un message, puis écrire à son auteur, bloquer, signaler ou supprimer le vôtre. Écrivez `@login` pour mentionner quelqu'un |
 | `o` | Ouvrir le profil, projet, événement ou étudiant dans le navigateur |
 | `r` | Actualiser la vue active |
 | `?` · `q` | Aide · Quitter |

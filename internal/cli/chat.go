@@ -13,7 +13,8 @@ import (
 )
 
 func newChatCmd(opts *rootOptions) *cobra.Command {
-	return &cobra.Command{
+	var project string
+	cmd := &cobra.Command{
 		Use:   "chat [login]",
 		Short: i18n.T("cmd.chat.short"),
 		Long:  i18n.T("cmd.chat.long"),
@@ -25,13 +26,18 @@ func newChatCmd(opts *rootOptions) *cobra.Command {
 					Hint:    i18n.T("root.err.tty_hint"),
 				}
 			}
-			start := tui.ChatStart{Open: true}
+			start := tui.ChatStart{Open: true, Project: project}
+			if len(args) > 0 && project != "" {
+				return &UserError{Message: i18n.T("chat.err.login_or_project")}
+			}
 			if len(args) > 0 {
 				start.Login = strings.TrimPrefix(args[0], "@")
 			}
 			return runInteractiveDashboard(cmd, opts, start)
 		},
 	}
+	cmd.Flags().StringVarP(&project, "project", "p", "", i18n.T("chat.flag.project"))
+	return cmd
 }
 
 // chatService adapts chat.Client and the saved opt-in flag to tui.ChatService.

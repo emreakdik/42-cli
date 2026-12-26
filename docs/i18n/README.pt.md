@@ -53,7 +53,7 @@ Seu navegador abre a Intra 42 para aprovar o acesso — sem precisar criar manua
 
 - **Painel TUI em tela cheia (`intra`):** Uma interface limpa de 6 abas com seu perfil e mapa de calor ASCII de logtime, projetos, avaliações e slots, eventos do campus, mapa de clusters ao vivo e chat do campus.
 - **Mapa de clusters ao vivo (`intra cluster`):** Veja quem está sentado em cada máquina do seu campus. Ajusta-se automaticamente ao tamanho do terminal, destaca sua mesa e colegas buscados, exibe cartões de perfil com `Enter` e abre na Intra com `o`.
-- **Chat do campus e mensagens diretas (`intra chat`):** Uma sala opcional por campus e mensagens individuais, com bloqueio e denúncia integrados. Pressione `c` sobre um estudante no mapa de clusters ou no localizador de colegas para escrever; ele recebe se também tiver entrado no chat. As mensagens da sala são apagadas após 24 horas e as diretas após 7 dias. Nada tem criptografia de ponta a ponta. Requer login com um clique.
+- **Chat do campus e mensagens diretas (`intra chat`):** Uma sala opcional por campus mensagens individuais e salas para os projetos em que você está inscrito, com bloqueio e denúncia integrados. Pressione `c` sobre um estudante no mapa de clusters ou no localizador de colegas para escrever; ele recebe se também tiver entrado no chat. Pressione `c` sobre um projeto (ou `p` no localizador de colegas) para abrir sua sala. As mensagens da sala do campus são apagadas após 24 horas; as de salas de projeto e as diretas, após 7 dias. Nada tem criptografia de ponta a ponta. Requer login com um clique.
 - **Localizador de colegas (`intra peers`):** Procurando dupla ou grupo? Lista estudantes do seu campus inscritos no mesmo projeto em grupo que ainda procuram equipe ou têm uma equipe aberta — com quem está no cluster agora no topo. Pressione `Enter` para ver o perfil ou `o` para abrir na Intra.
 - **Projetos, Holy Graph e Norma 42 (`intra project`, `intra norm`):** Veja seus projetos ativos, descubra os próximos do seu anel do Holy Graph (`42next` e `42cursus`), clone repositórios Vogsphere, abra subjects e o PDF oficial da Norma 42.
 - **Agendador visual de slots e avaliações (`intra slot`, `intra eval`):** Abra ou feche slots em uma grade interativa de 7 dias — ou use atalhos como `intra slot open +1h 2h` — e clone repositórios de avaliação em um passo.
@@ -70,6 +70,7 @@ intra                           # Iniciar o painel TUI interativo de 6 abas
 intra dashboard                 # Comando explícito (aliases: ui, tui)
 intra chat                      # Abrir a sala de chat do campus
 intra chat <login>              # Enviar mensagem a um estudante do seu campus
+intra chat -p minishell         # Abrir a sala de um projeto em que você está inscrito
 ```
 
 ### Mapa de clusters
@@ -149,8 +150,9 @@ Flags globais disponíveis em todos os comandos: `--no-cache` · `--json` · `--
 | `m` / `Home` | Ir direto para sua mesa na aba Clusters |
 | `/` · `f` · `h` | Buscar (Projetos/Eventos) · Filtrar projetos · Histórico de avaliações |
 | `Enter` | Ver perfil (Clusters/Peers) ou inscrever-se/sair do evento |
-| `c` · `Ctrl+N` / `Ctrl+P` | Escrever ao estudante selecionado (Clusters/Peers/Chat) · Próximo / anterior chat (Chat) |
-| `Esc` → `d` | Apagar sua mensagem para todos (Chat). Escreva `@login` na sala para mencionar alguém |
+| `c` | Escrever ao estudante selecionado (Clusters/Peers) ou abrir a sala do projeto selecionado (Projetos) |
+| `Esc` | Chat: lista de chats. Digite para achar uma pessoa ou projeto; desbloquear e sair também ficam aqui |
+| `↑` → `Enter` | Chat: escolher uma mensagem e escrever ao autor, bloquear, denunciar ou apagar a sua. Escreva `@login` para mencionar alguém |
 | `o` | Abrir perfil, projeto, evento ou estudante no navegador |
 | `r` | Atualizar a visualização atual |
 | `?` · `q` | Ajuda · Sair |

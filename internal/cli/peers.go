@@ -160,11 +160,15 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 		return nil
 	}
 
-	chatLogin, err := runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
-	if err != nil || chatLogin == "" {
+	chatLogin, chatRoom, err := runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
+	if err != nil || (chatLogin == "" && !chatRoom) {
 		return err
 	}
-	return runDashboardAt(parentCtx, opts, tui.ChatStart{Open: true, Login: chatLogin})
+	start := tui.ChatStart{Open: true, Login: chatLogin}
+	if chatRoom {
+		start.Project = projSlug
+	}
+	return runDashboardAt(parentCtx, opts, start)
 }
 
 func resolvePeerProject(ctx context.Context, client *api.Client, me *api.User, campusID int, query string) (id int, name, slug string, isSolo bool, maxPeople int, err error) {

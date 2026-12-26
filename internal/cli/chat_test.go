@@ -46,6 +46,11 @@ func TestChatShortcutLeavesPeersAndClusterScreens(t *testing.T) {
 		t.Fatalf("peers chatLogin=%q cmd=%v", got, cmd)
 	}
 
+	next, cmd = peers.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	if !next.(peersTUIModel).chatRoom || cmd == nil {
+		t.Fatal("p should leave for the project room")
+	}
+
 	loc := api.Location{Host: "k1r1s1", User: api.LocationUser{Login: "ahmet"}}
 	grids := buildClusterGridsWithHosts([]api.Location{loc}, nil)
 	for _, tc := range []struct{ me, want string }{{"zeynep", "ahmet"}, {"ahmet", ""}} {
