@@ -13,6 +13,7 @@ A lightweight Cloudflare Worker that powers one-click `intra auth login` (so stu
 - **Identity:** the caller's 42 token is checked against `/oauth/token/info` and `/v2/me`. Only tokens issued to this Worker's own `FT_CLIENT_ID` are accepted. The token is never stored; the resolved identity (user id, login, campus) is cached for up to 5 minutes under the token's SHA-256.
 - **Direct messages:** only people who joined the chat, and have not left, can receive them. Messages wait for offline members. A blocked sender is not told about the block.
 - **Stored data:** room messages for 24 hours; direct messages for 7 days; the member list (user id, login, last seen) until someone leaves, or 30 days after they were last seen; reports, including a copy of the message, for 7 days; block lists until unblocked; bans until they expire. Messages, including direct ones, are **not** end-to-end encrypted, so whoever operates the Worker can read them.
+- **Deleting:** authors can delete their own messages for everyone at any time. A report filed before that keeps its copy; a deleted message can no longer be reported.
 - **Limits:** 500 characters per message, 5 messages per 10 seconds, 3 sessions per user.
 
 ### Moderation

@@ -107,3 +107,17 @@ func TestConnectMapsHandshakeErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestMentions(t *testing.T) {
+	for body, want := range map[string]bool{
+		"@bob": true, "selam @Bob, naber": true, "(@bob)": true, "@bobby @bob!": true, "çay @bob'a": true,
+		"bob": false, "@bobby": false, "@bob-x": false, "@bob_2": false, "mail@bob": false, "": false,
+	} {
+		if got := Mentions(body, "bob"); got != want {
+			t.Errorf("Mentions(%q) = %v", body, got)
+		}
+	}
+	if Mentions("@ hi", "") {
+		t.Error("an empty login must never match")
+	}
+}

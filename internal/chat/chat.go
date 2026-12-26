@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -68,10 +69,11 @@ type Thread struct {
 // Time returns the server timestamp in local time.
 func (m Message) Time() time.Time { return time.UnixMilli(m.TS) }
 
-// Event is a server-to-client frame. Type is one of welcome, message, dm, thread, read, join, leave,
-// history, ok, error.
+// Event is a server-to-client frame. Type is one of welcome, message, dm, thread, read, deleted,
+// join, leave, history, ok, error.
 type Event struct {
 	Type           string    `json:"type"`
+	ID             int64     `json:"id"`
 	Login          string    `json:"login"`
 	Campus         string    `json:"campus"`
 	Online         []string  `json:"online"`
@@ -87,7 +89,8 @@ type Event struct {
 	Code           string    `json:"code"`
 }
 
-// Command is a client-to-server frame. Type is one of send, dm, open, read, leave, block, unblock, report.
+// Command is a client-to-server frame. Type is one of send, dm, open, read, leave, block, unblock,
+// delete, report.
 type Command struct {
 	Type      string `json:"type"`
 	Body      string `json:"body,omitempty"`
@@ -293,4 +296,26 @@ func Clean(s string) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+// Mentions reports whether body contains "@login" as a whole word, ignoring case.
+func Mentions(body, login string) bool {
+	if login == "" {
+		return false
+	}
+	body, tag := strings.ToLower(body), "@"+strings.ToLower(login)
+	isWord := func(r rune) bool { return r == '-' || r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+	for from := 0; ; {
+		i := strings.Index(body[from:], tag)
+		if i < 0 {
+			return false
+		}
+		start, end := from+i, from+i+len(tag)
+		before, _ := utf8.DecodeLastRuneInString(body[:start])
+		after, _ := utf8.DecodeRuneInString(body[end:])
+		if !isWord(before) && !isWord(after) {
+			return true
+		}
+		from = end
+	}
 }

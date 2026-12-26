@@ -42,9 +42,7 @@ func (m DashboardModel) renderTabBar(width int) string {
 			i18n.T("tui.tab.chat"),
 		}
 	}
-	if n := m.chatUnreadTotal(); n > 0 {
-		titles[tabChat] += fmt.Sprintf(" (%d)", minInt(n, 99))
-	}
+	titles[tabChat] += chatBadge(m.chatUnreadTotal(), m.mentionedUnread())
 
 	var tabs []string
 	for i, t := range titles {
@@ -847,7 +845,7 @@ func (m DashboardModel) renderHelpOverlay(width, bodyHeight int) []string {
 		{"f", i18n.T("tui.help.filter")},
 		{"h", i18n.T("tui.help.history")},
 		{"Enter / Space", i18n.T("tui.help.event_toggle")},
-		{"Esc / b / x", i18n.T("tui.help.chat")},
+		{"Esc / d / b / x", i18n.T("tui.help.chat")},
 		{"o", i18n.T("tui.help.open")},
 		{"r", i18n.T("tui.help.refresh")},
 		{"?", i18n.T("tui.help.toggle")},

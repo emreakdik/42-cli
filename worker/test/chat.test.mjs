@@ -278,6 +278,39 @@ describe("campus chat", { concurrency: true }, () => {
     assert.deepEqual(await a.next("error"), { type: "error", code: "not_member", login: "bob" });
   });
 
+  test("only the author can delete a message, for everyone", async () => {
+    const [a, b, c] = ["alice:1:90", "bob:3:90", "carol:4:90"].map((t) => connect(main.port, t));
+    await Promise.all([a, b, c].map((x) => x.next("welcome")));
+    a.send({ type: "send", body: "typo" });
+    const { message: room } = await b.next("message");
+    a.send({ type: "dm", login: "bob", body: "secret typo" });
+    const { message: dm } = await b.next("dm");
+
+    b.send({ type: "report", message_id: room.id });
+    await b.next("ok");
+    for (const id of [room.id, dm.id]) {
+      b.send({ type: "delete", message_id: id });
+      assert.equal((await b.next("error")).code, "unknown_message");
+    }
+
+    a.send({ type: "delete", message_id: room.id });
+    assert.deepEqual(await b.next("deleted"), { type: "deleted", id: room.id });
+    assert.equal((await c.next("deleted")).id, room.id);
+    a.send({ type: "delete", message_id: dm.id });
+    assert.deepEqual(await b.next("deleted"), { type: "deleted", id: dm.id, threads: [] });
+    await a.next("ok");
+    await a.next("ok");
+    // Carol must not learn that a direct message existed.
+    c.send({ type: "send", body: "marker" });
+    await c.next("message");
+    assert.equal(c.queue.some((m) => m.type === "deleted"), false);
+
+    const again = await connect(main.port, "bob:3:90").next("welcome");
+    assert.deepEqual([again.messages.map((m) => m.body), again.threads], [["marker"], []]);
+    const res = await fetch(`http://127.0.0.1:${main.port}/chat/admin/reports?campus_id=90`, { headers: { Authorization: `Bearer ${ADMIN}` } });
+    assert.equal((await res.json()).reports[0].body, "typo");
+  });
+
   test("messages expire after the retention window", async () => {
     const a = connect(short.port, "alice:1:60");
     await a.next("welcome");

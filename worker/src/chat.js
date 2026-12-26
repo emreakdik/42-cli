@@ -261,6 +261,8 @@ export class CampusRoom extends DurableObject {
       case "block":
       case "unblock":
         return this.onBlock(ws, me, msg);
+      case "delete":
+        return this.onDelete(ws, me, msg);
       case "report":
         return this.onReport(ws, me, msg);
       default:
@@ -353,6 +355,24 @@ export class CampusRoom extends DurableObject {
     const update = this.historyEvent(me.user_id);
     for (const s of this.socketsOf(me.user_id)) send(s, update);
     send(ws, { type: "ok", action: msg.type, login });
+  }
+
+  // Removes one of the caller's own messages for everyone. Reports already filed keep their copy.
+  onDelete(ws, me, msg) {
+    const row = this.sql
+      .exec("DELETE FROM messages WHERE id = ? AND user_id = ? RETURNING id, to_id", Number(msg.message_id) || 0, me.user_id)
+      .toArray()[0];
+    if (!row) return send(ws, { type: "error", code: "unknown_message" });
+    if (row.to_id === null) {
+      this.broadcast({ type: "deleted", id: row.id });
+    } else {
+      for (const userID of [me.user_id, row.to_id]) {
+        if (userID === row.to_id && this.hasBlocked(userID, me.user_id)) continue;
+        const event = { type: "deleted", id: row.id, threads: this.threadsFor(userID) };
+        for (const s of this.socketsOf(userID)) send(s, event);
+      }
+    }
+    send(ws, { type: "ok", action: "delete" });
   }
 
   async onReport(ws, me, msg) {

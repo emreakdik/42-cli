@@ -150,6 +150,7 @@ Options globales disponibles sur chaque commande : `--no-cache` · `--json` · `
 | `/` · `f` · `h` | Chercher (Projets/Événements) · Filtrer les projets · Historique des évals |
 | `Enter` | Voir la fiche profil (Clusters/Peers) ou s'inscrire/se désinscrire |
 | `c` · `Ctrl+N` / `Ctrl+P` | Écrire à l'étudiant sélectionné (Clusters/Peers/Chat) · Chat suivant / précédent (Chat) |
+| `Esc` → `d` | Supprimer votre message pour tous (Chat). Écrivez `@login` dans le salon pour mentionner quelqu'un |
 | `o` | Ouvrir le profil, projet, événement ou étudiant dans le navigateur |
 | `r` | Actualiser la vue active |
 | `?` · `q` | Aide · Quitter |

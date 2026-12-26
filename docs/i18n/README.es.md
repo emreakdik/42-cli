@@ -150,6 +150,7 @@ Flags globales disponibles en todos los comandos: `--no-cache` · `--json` · `-
 | `/` · `f` · `h` | Buscar (Proyectos/Eventos) · Filtrar proyectos · Historial de evals |
 | `Enter` | Ver perfil (Clusters/Peers) o inscribirse/cancelar evento |
 | `c` · `Ctrl+N` / `Ctrl+P` | Escribir al estudiante seleccionado (Clusters/Peers/Chat) · Chat siguiente / anterior (Chat) |
+| `Esc` → `d` | Borrar tu mensaje para todos (Chat). Escribe `@login` en la sala para mencionar a alguien |
 | `o` | Abrir perfil, proyecto, evento o estudiante en tu navegador |
 | `r` | Actualizar la vista actual |
 | `?` · `q` | Ayuda · Salir |

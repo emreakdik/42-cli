@@ -78,7 +78,7 @@ type chatState struct {
 	input      string
 	lastSent   map[string]string // last text sent per view, restored if the server refuses it
 	selectedID int64
-	confirm    string // pending "block" or "report" on the selected message
+	confirm    string // pending "block", "report" or "delete" on the selected message
 }
 
 type chatConnectedMsg struct {
@@ -376,6 +376,8 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 		if (m.activeTab != tabChat || c.view != "") && ev.Message.Login != c.login {
 			c.unread++
 		}
+	case "deleted":
+		return m.applyDeletion(ev)
 	case "join":
 		if !containsString(c.online, ev.Login) {
 			c.online = append(append([]string(nil), c.online...), ev.Login)
@@ -390,7 +392,9 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 		}
 		c.online = rest
 	case "ok":
-		if m.activeTab == tabChat {
+		if m.activeTab == tabChat && ev.Action == "delete" {
+			m.setStatus(i18n.T("chat.ok.delete"), false)
+		} else if m.activeTab == tabChat {
 			m.setStatus(i18n.T("chat.ok."+ev.Action, ev.Login), false)
 		}
 	case "error":
@@ -403,6 +407,79 @@ func (m *DashboardModel) applyChatEvent(ev chat.Event) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+func (m *DashboardModel) applyDeletion(ev chat.Event) tea.Cmd {
+	c := &m.chat
+	if i := m.selectedChatIndex(); i >= 0 && c.selectedID == ev.ID {
+		msgs := m.viewMessages()
+		switch {
+		case i+1 < len(msgs):
+			c.selectedID = msgs[i+1].ID
+		case i > 0:
+			c.selectedID = msgs[i-1].ID
+		}
+		if c.confirm != "" { // never let a pending "y" hit the neighbouring message
+			c.confirm = ""
+			m.setStatus("", false)
+		}
+	}
+	for _, msg := range m.unreadRoomMessages() {
+		if msg.ID == ev.ID {
+			c.unread--
+		}
+	}
+	c.messages = withoutMessage(c.messages, ev.ID)
+	for peer, msgs := range c.dms {
+		c.dms[peer] = withoutMessage(msgs, ev.ID)
+	}
+	if ev.Threads != nil {
+		c.threads = ev.Threads
+		return m.markChatRead()
+	}
+	return nil
+}
+
+func withoutMessage(msgs []chat.Message, id int64) []chat.Message {
+	for i, msg := range msgs {
+		if msg.ID == id {
+			return append(append([]chat.Message(nil), msgs[:i]...), msgs[i+1:]...)
+		}
+	}
+	return msgs
+}
+
+// unreadRoomMessages returns the room messages behind the unread count: the latest ones from others.
+func (m DashboardModel) unreadRoomMessages() []chat.Message {
+	var out []chat.Message
+	for i := len(m.chat.messages) - 1; i >= 0 && len(out) < m.chat.unread; i-- {
+		if m.chat.messages[i].Login != m.chat.login {
+			out = append(out, m.chat.messages[i])
+		}
+	}
+	return out
+}
+
+// mentionedUnread reports whether an unread room message mentions the user.
+func (m DashboardModel) mentionedUnread() bool {
+	for _, msg := range m.unreadRoomMessages() {
+		if chat.Mentions(msg.Body, m.chat.login) {
+			return true
+		}
+	}
+	return false
+}
+
+// chatBadge renders an unread count, with "@" when the user was mentioned.
+func chatBadge(unread int, mentioned bool) string {
+	if unread <= 0 {
+		return ""
+	}
+	badge := fmt.Sprintf(" (%d)", minInt(unread, 99))
+	if mentioned {
+		badge += " @"
+	}
+	return badge
 }
 
 func (m *DashboardModel) applyDirectMessage(msg chat.Message) tea.Cmd {
@@ -676,17 +753,24 @@ func (m DashboardModel) handleChatBrowsing(msg tea.KeyMsg) (_ DashboardModel, _ 
 			next, cmd := m.showChatView(sel.Login)
 			return next, cmd, true
 		}
-	case "b", "x":
+	case "b", "x", "d":
 		sel, ok := m.selectedChatMessage()
 		if !ok || m.chat.phase != chatOnline {
 			return m, nil, true
 		}
-		if sel.Login == m.chat.login {
+		own := sel.Login == m.chat.login
+		switch {
+		case key == "d" && !own:
+			m.setStatus(i18n.T("chat.err.not_yours"), true)
+		case key == "d":
+			m.chat.confirm = "delete"
+			m.setStatus(i18n.T("chat.confirm.delete"), false)
+		case own:
 			m.setStatus(chatErrorText("self", ""), true)
-			return m, nil, true
+		default:
+			m.chat.confirm = map[string]string{"b": "block", "x": "report"}[key]
+			m.setStatus(i18n.T("chat.confirm."+m.chat.confirm, sel.Login), false)
 		}
-		m.chat.confirm = map[string]string{"b": "block", "x": "report"}[key]
-		m.setStatus(i18n.T("chat.confirm."+m.chat.confirm, sel.Login), false)
 	default:
 		return m, nil, false
 	}
@@ -701,8 +785,8 @@ func (m DashboardModel) finishChatConfirm(yes bool) (DashboardModel, tea.Cmd) {
 	if !yes || !ok || m.chat.phase != chatOnline {
 		return m, nil
 	}
-	if action == "report" {
-		return m, m.sendChat(chat.Command{Type: "report", MessageID: sel.ID})
+	if action == "report" || action == "delete" {
+		return m, m.sendChat(chat.Command{Type: action, MessageID: sel.ID})
 	}
 	return m, m.sendChat(chat.Command{Type: "block", Login: sel.Login})
 }
@@ -783,7 +867,7 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 			state = mutedStyle.Render("○ " + i18n.T("tui.label.offline"))
 		}
 		if width < 80 && m.chatUnreadTotal() > 0 {
-			state += "  " + accentStyle.Render(fmt.Sprintf("(%d) Ctrl+N", minInt(m.chatUnreadTotal(), 99)))
+			state += "  " + accentStyle.Render(strings.TrimSpace(chatBadge(m.chatUnreadTotal(), m.mentionedUnread()))+" Ctrl+N")
 		}
 	case chatStopped, chatWaitingRetry:
 		state = errStyle.Render("● " + chatConnectionErrorText(m.chat.err))
@@ -824,10 +908,7 @@ func (m DashboardModel) renderChatTab(width, bodyHeight int) []string {
 // renderChatSidebar lists the room and conversations, then who is online.
 func (m DashboardModel) renderChatSidebar(rows int, accentStyle, boldStyle, mutedStyle lipgloss.Style) []string {
 	entry := func(label, view string, unread int) string {
-		badge := ""
-		if unread > 0 {
-			badge = fmt.Sprintf(" (%d)", minInt(unread, 99))
-		}
+		badge := chatBadge(unread, view == "" && m.mentionedUnread())
 		text := truncateRunes(label, chatSidebarWidth-2-len(badge)) + badge
 		switch {
 		case view == m.chat.view:
@@ -904,6 +985,7 @@ func (m DashboardModel) renderChatFeed(width, rows int, accentStyle, boldStyle, 
 
 	const prefixWidth = 1 + 5 + 1 + chatLoginWidth + 1
 	bodyWidth := maxInt(width-prefixWidth, 10)
+	mentionStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#9A6700", Dark: "#D29922"})
 	today := m.now().Format("2006-01-02")
 	var lines []string
 	selStart, selEnd := -1, -1
@@ -923,7 +1005,11 @@ func (m DashboardModel) renderChatFeed(width, rows int, accentStyle, boldStyle, 
 			marker = accentStyle.Render("▌")
 			selStart = len(lines)
 		}
+		mentioned := msg.To == "" && msg.Login != m.chat.login && chat.Mentions(msg.Body, m.chat.login)
 		for i, part := range strings.Split(ansi.Wrap(msg.Body, bodyWidth, ""), "\n") {
+			if mentioned {
+				part = mentionStyle.Render(part)
+			}
 			prefix := strings.Repeat(" ", prefixWidth-1)
 			if i == 0 {
 				prefix = mutedStyle.Render(stamp) + " " + loginStyle.Render(truncatePad(msg.Login, chatLoginWidth)) + " "
@@ -966,6 +1052,7 @@ func (m DashboardModel) chatKeyHints() []tuiKeyHint {
 		{"i", i18n.T("chat.key.write")},
 		{"↑↓", i18n.T("tui.key.select")},
 		{"c", i18n.T("chat.key.dm")},
+		{"d", i18n.T("chat.key.delete")},
 		{"b", i18n.T("chat.key.block")},
 		{"x", i18n.T("chat.key.report")},
 		{"o", i18n.T("tui.key.open")},

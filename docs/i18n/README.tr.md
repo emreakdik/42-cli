@@ -150,6 +150,7 @@ Her komutta kullanılabilen genel bayraklar: `--no-cache` · `--json` · `--debu
 | `/` · `f` · `h` | Ara (Projeler/Etkinlikler) · Proje filtresi · Eval geçmişi |
 | `Enter` | Profil kartını aç (Cluster/Peers) veya seçili etkinliğe kayıt/iptal |
 | `c` · `Ctrl+N` / `Ctrl+P` | Seçili öğrenciye mesaj at (Cluster/Peers/Chat) · Sonraki / önceki sohbet (Chat) |
+| `Esc` → `d` | Kendi mesajını herkesten sil (Chat). Odada birinden bahsetmek için `@login` yaz |
 | `o` | Aktif profil, proje, etkinlik veya öğrenciyi tarayıcıda aç |
 | `r` | Aktif görünümü yenile |
 | `?` · `q` | Yardım · Çıkış |

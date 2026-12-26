@@ -353,3 +353,53 @@ func TestDirectMessageTargetSurvivesOptIn(t *testing.T) {
 		t.Fatal("should warn that bob does not use chat")
 	}
 }
+
+func TestChatDeleteOwnMessage(t *testing.T) {
+	h, svc := onlineHarness(t)
+	h.key(tea.KeyEsc) // selects bob's message
+	h.runes("d")
+	if h.m.chat.confirm != "" || !h.m.statusErr {
+		t.Fatal("deleting someone else's message must be refused")
+	}
+	h.key(tea.KeyUp)
+	h.runes("d")
+	h.runes("y")()
+	if last := svc.session.sent[len(svc.session.sent)-1]; last != (chat.Command{Type: "delete", MessageID: 1}) {
+		t.Fatalf("sent %+v", last)
+	}
+
+	// The selected message vanishing must cancel a pending confirmation.
+	h.runes("d")
+	h.event(chat.Event{Type: "deleted", ID: 1})
+	if h.m.chat.confirm != "" || h.m.chat.selectedID != 2 || strings.Contains(h.m.View(), "mine") {
+		t.Fatalf("confirm=%q selected=%d", h.m.chat.confirm, h.m.chat.selectedID)
+	}
+	h.event(chat.Event{Type: "ok", Action: "delete"})
+	if strings.Contains(h.m.statusMsg, "%!") {
+		t.Fatalf("status %q", h.m.statusMsg)
+	}
+}
+
+func TestChatMentionBadgeAndDeletion(t *testing.T) {
+	h, _ := onlineHarness(t)
+	h.key(tea.KeyTab)
+	say := func(id int64, body string) {
+		h.event(chat.Event{Type: "message", Message: chat.Message{ID: id, Login: "bob", Body: body, TS: h.m.now().UnixMilli()}})
+	}
+	say(5, "hey @yuakdikx")
+	if strings.Contains(h.m.View(), "(1) @") {
+		t.Fatal("a longer login is not a mention")
+	}
+	say(6, "hey @Yuakdik!")
+	if !strings.Contains(h.m.View(), "(2) @") {
+		t.Fatal("mention badge missing")
+	}
+	h.event(chat.Event{Type: "deleted", ID: 6})
+	if h.m.chat.unread != 1 || strings.Contains(h.m.View(), "(1) @") {
+		t.Fatalf("unread=%d after deleting the mention", h.m.chat.unread)
+	}
+	h.event(chat.Event{Type: "deleted", ID: 2}) // already read
+	if h.m.chat.unread != 1 {
+		t.Fatal("deleting a read message must not change the unread count")
+	}
+}

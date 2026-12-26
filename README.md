@@ -150,6 +150,7 @@ Global flags available on every command: `--no-cache` · `--json` · `--debug`
 | `/` · `f` · `h` | Search (Projects/Events) · Filter projects · Toggle eval history |
 | `Enter` | Inspect profile (Cluster/Peers) or join/leave selected event |
 | `c` · `Ctrl+N` / `Ctrl+P` | Message the selected student (Cluster/Peers/Chat) · Next / previous conversation (Chat) |
+| `Esc` → `d` | Delete your own message for everyone (Chat). Write `@login` in the room to mention someone |
 | `o` | Open active profile, project, event, or student in your browser |
 | `r` | Refresh current view |
 | `?` · `q` | Toggle help · Quit |
