@@ -528,10 +528,14 @@ func (c *Client) GetCampusKnownHosts(ctx context.Context, campusID int) ([]strin
 	for _, days := range knownHostWindows {
 		from := today.AddDate(0, 0, -days).Format(time.RFC3339)
 		to := today.AddDate(0, 0, 2).Format(time.RFC3339)
-		sessions, err = fetchPages[Location](ctx, c, pageOptions{size: pageSize, max: 3, workers: 2}, func(page int) string {
+		var found []Location
+		found, err = fetchPages[Location](ctx, c, pageOptions{size: pageSize, max: 3, workers: 2}, func(page int) string {
 			return fmt.Sprintf("/v2/campus/%d/locations?sort=-begin_at&range[begin_at]=%s,%s&page[size]=%d&page[number]=%d",
 				campusID, from, to, pageSize, page)
 		})
+		if len(found) > len(sessions) {
+			sessions = found // a failed wider window must not lose what a narrower one found
+		}
 		if err != nil || len(sessions) >= pageSize {
 			break
 		}

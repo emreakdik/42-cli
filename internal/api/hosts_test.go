@@ -92,3 +92,18 @@ func TestKnownHostsKeepsPartialAndStaleResults(t *testing.T) {
 		t.Fatalf("expected stale fallback, got %v err=%v", hosts, err)
 	}
 }
+
+func TestKnownHostsSurviveFailingWiderWindow(t *testing.T) {
+	cl := hostsClient(t, func(w http.ResponseWriter, r *http.Request) {
+		from, _, _ := strings.Cut(r.URL.Query().Get("range[begin_at]"), ",")
+		if start, err := time.Parse(time.RFC3339, from); err != nil || time.Since(start) > 20*24*time.Hour {
+			http.Error(w, "slow", http.StatusGatewayTimeout)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(sessionsOn("k1r1s", 3))
+	})
+	hosts, err := cl.GetCampusKnownHosts(context.Background(), 50)
+	if err != nil || len(hosts) != 3 {
+		t.Fatalf("got %d hosts, err=%v", len(hosts), err)
+	}
+}
