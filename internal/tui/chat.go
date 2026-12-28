@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"net/url"
 	"sort"
 	"strings"
@@ -420,6 +421,9 @@ func (m ChatModel) chatDisconnected(err error) (ChatModel, tea.Cmd) {
 	if m.chat.retries < 5 {
 		delay = time.Duration(2<<m.chat.retries) * time.Second
 	}
+	// Everyone is cut off at once when the server restarts; coming back together would exhaust
+	// the 42 API rate limit that all of them share.
+	delay += time.Duration(rand.Int63n(int64(delay)))
 	m.chat.retries++
 	gen := m.chat.gen
 	return m, tea.Tick(delay, func(time.Time) tea.Msg { return chatRetryMsg{gen: gen} })

@@ -208,7 +208,7 @@ func handshakeError(resp *http.Response) error {
 		return ErrNoCampus
 	case resp.StatusCode == http.StatusUnauthorized:
 		return ErrUnauthorized
-	case resp.StatusCode == http.StatusNotFound || body.Error == "chat_not_configured":
+	case resp.StatusCode == http.StatusNotFound || body.Error == "chat_not_configured" || body.Error == "chat_disabled":
 		return ErrUnavailable
 	}
 	return fmt.Errorf("connect to chat: HTTP %d", resp.StatusCode)

@@ -90,6 +90,7 @@ func TestConnectMapsHandshakeErrors(t *testing.T) {
 		permanent bool
 	}{
 		{403, `{"error":"wrong_app"}`, ErrOneClickRequired, true},
+		{503, `{"error":"chat_disabled"}`, ErrUnavailable, true},
 		{403, `{"error":"banned"}`, ErrBanned, true},
 		{401, `{"error":"unauthorized"}`, ErrUnauthorized, true},
 		{404, `{"error":"not_found"}`, ErrUnavailable, true},

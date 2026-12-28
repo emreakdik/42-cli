@@ -87,14 +87,14 @@ const upgradeStatus = async (port, token) => {
   });
 };
 
-let api, main, short;
+let api, main, short, off;
 before(async () => {
   api = await startMock42();
   const apiPort = api.address().port;
-  [main, short] = await Promise.all([startWorker(apiPort), startWorker(apiPort, ["CHAT_RETENTION_HOURS:0.0006", "CHAT_DM_RETENTION_HOURS:0.0012"])]);
+  [main, short, off] = await Promise.all([startWorker(apiPort), startWorker(apiPort, ["CHAT_RETENTION_HOURS:0.0006", "CHAT_DM_RETENTION_HOURS:0.0012"]), startWorker(apiPort, ["CHAT_DISABLED:1"])]);
 });
 after(async () => {
-  await Promise.all([main?.stop(), short?.stop()]);
+  await Promise.all([main?.stop(), short?.stop(), off?.stop()]);
   api?.closeAllConnections();
   api?.close();
 });
@@ -106,6 +106,12 @@ describe("campus chat", { concurrency: true }, () => {
     assert.deepEqual(await upgradeStatus(main.port, "garbage"), [401, "unauthorized"]);
     assert.deepEqual(await upgradeStatus(main.port, "eve:9:1:other-app"), [403, "wrong_app"]);
     assert.equal((await fetch(`http://127.0.0.1:${main.port}/chat/campus`)).status, 426);
+  });
+
+  test("can be switched off while moderation keeps working", async () => {
+    assert.deepEqual(await upgradeStatus(off.port, "alice:1:130"), [503, "chat_disabled"]);
+    const reports = await fetch(`http://127.0.0.1:${off.port}/chat/admin/reports?campus_id=130`, { headers: { Authorization: `Bearer ${ADMIN}` } });
+    assert.deepEqual([reports.status, await reports.json()], [200, { reports: [] }]);
   });
 
   test("delivers within a campus only, tracks presence, strips escapes", async () => {

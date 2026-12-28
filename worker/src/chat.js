@@ -34,6 +34,10 @@ export async function handleChatConnect(request, env, ctx) {
   if (!env.CAMPUS_ROOM || !env.FT_CLIENT_ID) {
     return json({ error: "chat_not_configured" }, 503);
   }
+  // Off switch: a Worker cannot be rolled back past the deploy that added this Durable Object.
+  if (env.CHAT_DISABLED === "1" || env.CHAT_DISABLED === "true") {
+    return json({ error: "chat_disabled" }, 503);
+  }
   if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
     return json({ error: "websocket_required" }, 426);
   }

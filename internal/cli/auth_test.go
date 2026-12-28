@@ -143,3 +143,30 @@ func TestPromptAppCredentialsEmptyEOFDoesNotOpenBrowser(t *testing.T) {
 		t.Fatalf("expected empty credentials on EOF stdin, got id=%q secret=%q", cfg.ClientID, cfg.ClientSecret)
 	}
 }
+
+func TestUsesBroker(t *testing.T) {
+	own := config.Config{AuthMode: config.AuthModeCustom, ClientID: "id", ClientSecret: "secret"}
+	for name, tc := range map[string]struct {
+		cfg   config.Config
+		flags loginFlags
+		want  bool
+	}{
+		"first login":               {config.DefaultConfig(), loginFlags{}, true},
+		"one-click again":           {config.Config{AuthMode: config.AuthModeBroker, ClientID: "id"}, loginFlags{}, true},
+		"own app stays":             {own, loginFlags{}, false},
+		"own app switches":          {own, loginFlags{oneClick: true}, true},
+		"back to own app":           {config.Config{AuthMode: config.AuthModeBroker, ClientID: "id"}, loginFlags{custom: true}, false},
+		"credentials given by flag": {config.DefaultConfig(), loginFlags{clientID: "id"}, false},
+	} {
+		if got := usesBroker(&tc.cfg, &tc.flags); got != tc.want {
+			t.Errorf("%s: usesBroker() = %v", name, got)
+		}
+	}
+
+	cmd := newAuthLoginCmd()
+	cmd.SetArgs([]string{"--one-click", "--custom"})
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	if err := cmd.Execute(); err == nil {
+		t.Error("--one-click and --custom must not be accepted together")
+	}
+}

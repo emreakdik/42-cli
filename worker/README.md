@@ -26,6 +26,13 @@ Set a secret with `npx wrangler secret put CHAT_ADMIN_TOKEN`; without it these e
 | `POST /chat/admin/ban` `{"campus_id":50,"user_id":1,"hours":24}` | Disconnect the user, delete their messages, refuse reconnects |
 | `POST /chat/admin/unban` `{"campus_id":50,"user_id":1}` | Lift a ban |
 
+### Switching chat off
+```bash
+npx wrangler secret put CHAT_DISABLED      # enter 1
+npx wrangler secret delete CHAT_DISABLED   # on again
+```
+Clients then say that chat is not available; login, the cache and the moderation endpoints keep working. Use this instead of `wrangler rollback`: Cloudflare refuses to roll back past the first deploy that contains the `CampusRoom` Durable Object. For a bad change made after that, a rollback works.
+
 ### Local testing
 ```bash
 node --test test/chat.test.mjs   # starts wrangler dev and a mock 42 API by itself
@@ -47,5 +54,17 @@ node --test test/chat.test.mjs   # starts wrangler dev and a mock 42 API by itse
    ```bash
    npx wrangler deploy
    ```
+
+### Releasing chat
+The CLI must not be released before the Worker it talks to.
+
+1. Check that the [42 API terms](https://api.intra.42.fr/apidoc) allow storing logins, project lists and messages as described above.
+2. Merge to `main` and run `node --test test/chat.test.mjs`.
+3. Set `CHAT_ADMIN_TOKEN` (`openssl rand -hex 32` makes a good one) and keep a copy. `npx wrangler secret list` must then show it with `FT_CLIENT_ID` and `FT_CLIENT_SECRET`.
+4. Run `npx wrangler deploy` (not `wrangler versions upload`, which cannot create the Durable Object).
+5. Try it with a build from `main`: `go run ./cmd/intra chat`. Send, delete and report a message, then list the report.
+6. Tag the CLI release: `git tag v0.4.0 && git push origin v0.4.0`. GitHub Actions tests, builds and publishes it.
+
+Reports send no notification and are deleted after 7 days, so look at them at least weekly.
 
 When 42 Intra rotates your app's monthly Client Secret, only update it once with `npx wrangler secret put FT_CLIENT_SECRET`.
