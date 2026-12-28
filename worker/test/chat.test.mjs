@@ -114,6 +114,31 @@ describe("campus chat", { concurrency: true }, () => {
     assert.deepEqual([reports.status, await reports.json()], [200, { reports: [] }]);
   });
 
+  test("accepts logins with a hyphen and matches their mentions exactly", async () => {
+    const a = connect(main.port, "ael-kha:1:140::minishell");
+    assert.deepEqual((await a.next("welcome")).online, ["ael-kha"]);
+    const b = connect(main.port, "bob:2:140::minishell");
+    await b.next("welcome");
+    for (const c of [a, b]) {
+      c.send({ type: "join", room: "minishell" });
+      await c.next("room");
+    }
+    const mentioned = async () => {
+      const again = connect(main.port, "ael-kha:1:140::minishell");
+      const { rooms } = await again.next("welcome");
+      again.ws.close();
+      return rooms[0].mentioned;
+    };
+    b.send({ type: "send", room: "minishell", body: "hi @ael-kha-2 and @ael" });
+    await a.next("message");
+    assert.equal(await mentioned(), false);
+    b.send({ type: "send", room: "minishell", body: "hi @ael-kha" });
+    await a.next("message");
+    assert.equal(await mentioned(), true);
+    a.send({ type: "dm", login: "bob", body: "hey" });
+    assert.equal((await b.next("dm")).message.login, "ael-kha");
+  });
+
   test("delivers within a campus only, tracks presence, strips escapes", async () => {
     const a = connect(main.port, "alice:1:10");
     const hello = await a.next("welcome");

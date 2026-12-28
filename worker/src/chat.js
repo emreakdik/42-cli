@@ -619,7 +619,8 @@ export class CampusRoom extends DurableObject {
 
   // Lists the rooms a user may enter, with unread and mention state for the joined ones.
   roomsFor(userID, login) {
-    const mention = new RegExp(`(?<![\\p{L}\\p{N}_-])@${login.replace(/[^a-z0-9_]/g, "\\$&")}(?![\\p{L}\\p{N}_-])`, "iu");
+    // Only syntax characters may be escaped in a "u" pattern; an escaped "-" would throw.
+    const mention = new RegExp(`(?<![\\p{L}\\p{N}_-])@${login.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&")}(?![\\p{L}\\p{N}_-])`, "iu");
     return this.sql
       .exec("SELECT slug, name, active, joined, last_read FROM projects WHERE user_id = ? ORDER BY active DESC, slug", userID)
       .toArray()
