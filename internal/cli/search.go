@@ -51,7 +51,7 @@ func runUserSearch(parentCtx context.Context, opts *rootOptions, query string, c
 
 	campusID := 0
 	if campusOnly {
-		me, err := client.GetMe(ctx)
+		me, err := client.GetIdentity(ctx)
 		if err != nil {
 			return err
 		}

@@ -3,9 +3,9 @@
 A lightweight Cloudflare Worker that powers one-click `intra auth login` (so students do not need to create their own 42 OAuth App) and edge-caches shared campus/project GET responses to drastically reduce 42 API rate-limit usage. It also hosts the campus chat rooms, the only part that stores data.
 
 ## Privacy & Security
-- **Stateless OAuth broker:** Never stores or logs user tokens. Tokens are delivered directly to the student's local CLI via an auto-submitting `POST` form to `127.0.0.1`.
+- **Stateless OAuth broker:** Never stores or logs user tokens (the edge cache remembers only a SHA-256 hash of a working token, for at most 5 minutes). Tokens are delivered directly to the student's local CLI via an auto-submitting `POST` form to `127.0.0.1`.
 - **Private data stays direct:** Personal endpoints (`/v2/me`, `/v2/me/slots`, `/v2/me/scale_teams`) and all mutations (`POST`/`PATCH`/`DELETE`) bypass this Worker completely.
-- **Shared edge cache allowlist:** Only public campus/project `GET` endpoints (`/v2/campus/:id/locations`, `/v2/projects/:id/projects_users`, `/v2/campus/:id/events`, `/v2/projects/:id`, `/v2/cursus/:id/projects`, `/v2/project_data`) are cached in `caches.default`.
+- **Shared edge cache allowlist:** Only public campus/project `GET` endpoints (`/v2/campus/:id/locations`, `/v2/projects/:id/projects_users`, `/v2/campus/:id/events`, `/v2/projects/:id`, `/v2/cursus/:id/projects`, `/v2/project_data`) are cached in `caches.default`. Cached data is only returned for a token that 42 confirmed (`/oauth/token/info`).
 
 ## Campus Chat
 `GET /chat/campus` upgrades to a WebSocket and joins the caller to the room of their primary campus (one SQLite-backed `CampusRoom` Durable Object per campus). The same connection and object carry direct messages between members of that campus.
@@ -35,7 +35,7 @@ Clients then say that chat is not available; login, the cache and the moderation
 
 ### Local testing
 ```bash
-node --test test/chat.test.mjs   # starts wrangler dev and a mock 42 API by itself
+node --test test/chat.test.mjs test/cache-proxy.test.js   # needs Node 22.15+; starts wrangler dev and a mock 42 API by itself
 ```
 
 ## Deploy (3 Steps)
@@ -59,7 +59,7 @@ node --test test/chat.test.mjs   # starts wrangler dev and a mock 42 API by itse
 The CLI must not be released before the Worker it talks to.
 
 1. Check that the [42 API terms](https://api.intra.42.fr/apidoc) allow storing logins, project lists and messages as described above.
-2. Merge to `main` and run `node --test test/chat.test.mjs`.
+2. Merge to `main` and run the tests above.
 3. Set `CHAT_ADMIN_TOKEN` (`openssl rand -hex 32` makes a good one) and keep a copy. `npx wrangler secret list` must then show it with `FT_CLIENT_ID` and `FT_CLIENT_SECRET`.
 4. Run `npx wrangler deploy` (not `wrangler versions upload`, which cannot create the Durable Object).
 5. Try it with a build from `main`: `go run ./cmd/intra chat`. Send, delete and report a message, then list the report.

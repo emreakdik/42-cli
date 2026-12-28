@@ -89,6 +89,8 @@ func (f *fakeClusterReader) GetCampusKnownHosts(_ context.Context, _ int) ([]str
 	return f.knownHosts, nil
 }
 
+func (f *fakeClusterReader) CachedCampusKnownHosts(int) ([]string, bool) { return nil, false }
+
 func (f *fakeClusterReader) InvalidateCampusLocationsCache(campusID int) {
 	f.invalidatedID = campusID
 }
@@ -542,5 +544,135 @@ func TestBuildTUIClusterGridsWithKnownHosts(t *testing.T) {
 	}
 	if k2.Seats[4][0].Row != 4 || k2.Seats[4][0].Location != nil {
 		t.Errorf("expected empty row 4 at [4][0], got %+v", k2.Seats[4][0])
+	}
+}
+
+func TestDashboardClusterDrawsBeforeHostsArrive(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	ds.Cluster.(*fakeClusterReader).knownHosts = []string{"k1m0s1", "k1m6s8", "k4m1s1"}
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+	next, _ := m.Update(m.loadProfileCmd()())
+	m = next.(DashboardModel)
+
+	next, hostsCmd := m.Update(m.loadClusterCmd(false)())
+	m = next.(DashboardModel)
+	if !m.clusterLoaded || len(m.clusterGrids) != 2 || hostsCmd == nil {
+		t.Fatalf("map should be drawn first, then hosts requested: loaded=%v grids=%d", m.clusterLoaded, len(m.clusterGrids))
+	}
+	next, _ = m.Update(hostsCmd())
+	m = next.(DashboardModel)
+	if len(m.clusterGrids) != 3 || m.clusterGrids[0].MaxRow != 7 {
+		t.Fatalf("expected empty desks from known hosts, got %+v", len(m.clusterGrids))
+	}
+	if loc := m.clusterGrids[m.clusterIdx].Seats[m.clusterRowCursor][m.clusterSeatCursor].Location; loc == nil || loc.User.Login != "yuakdik" {
+		t.Errorf("cursor should stay on the user's desk, got %+v", loc)
+	}
+}
+
+// drain runs a command and everything it triggers, in order, and returns the messages seen.
+func drain(m *DashboardModel, cmd tea.Cmd) []tea.Msg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		var seen []tea.Msg
+		for _, c := range batch {
+			seen = append(seen, drain(m, c)...)
+		}
+		return seen
+	}
+	next, follow := m.Update(msg)
+	*m = next.(DashboardModel)
+	return append([]tea.Msg{msg}, drain(m, follow)...)
+}
+
+func TestDashboardShowsProfileBeforeSlowParts(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+
+	next, cmd := m.Update(m.Init()())
+	m = next.(DashboardModel)
+	view := m.View()
+	if !strings.Contains(view, "yuakdik") || strings.Contains(view, "No upcoming evaluations.") {
+		t.Fatalf("expected the profile with pending parts marked as loading:\n%s", view)
+	}
+
+	seen := drain(&m, cmd)
+	if m.locStats == nil || len(m.coalitions) == 0 || len(m.upcomingEvals) == 0 {
+		t.Error("profile parts were not filled in")
+	}
+	if !m.evalsSlotsLoaded || !m.eventsLoaded || !m.clusterLoaded {
+		t.Error("the other tabs should be loaded in the background")
+	}
+	counts := map[string]int{}
+	for _, msg := range seen {
+		counts[fmt.Sprintf("%T", msg)]++
+	}
+	for name, n := range counts {
+		if n != 1 {
+			t.Errorf("%s was loaded %d times", name, n)
+		}
+	}
+	if m.activeTabLoading() || m.loadingEvents || m.loadingCluster || m.loadingEvalsSlots {
+		t.Error("nothing should be loading any more")
+	}
+}
+
+type failingEvents struct{ *fakeEventManager }
+
+func (failingEvents) GetCampusEvents(context.Context, int, bool) ([]api.Event, error) {
+	return nil, fmt.Errorf("events are down")
+}
+
+func TestDashboardPrefetchErrorsStayQuiet(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	ds.Events = failingEvents{ds.Events.(*fakeEventManager)}
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+	drain(&m, m.Init())
+	if m.statusErr || m.statusMsg != "" {
+		t.Fatalf("a background error reached the profile tab: %q", m.statusMsg)
+	}
+	if !m.clusterLoaded || !m.evalsSlotsLoaded {
+		t.Error("one failing tab must not stop the others")
+	}
+
+	// Opening the tab retries and shows the error there.
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	m = next.(DashboardModel)
+	if cmd == nil {
+		t.Fatal("expected a retry when the tab is opened")
+	}
+	drain(&m, cmd)
+	if !m.statusErr || !strings.Contains(m.statusMsg, "events are down") {
+		t.Errorf("expected the error on the events tab, got %q", m.statusMsg)
+	}
+}
+
+func TestDashboardActiveTabGoesBeforePrefetch(t *testing.T) {
+	ds, now := sampleDashboardFixture()
+	m := NewDashboardModel(context.Background(), ds)
+	m.now = func() time.Time { return now }
+	profile := m.Init()()
+
+	// The user opens Events while the profile is still loading.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'4'}})
+	m = next.(DashboardModel)
+	next, _ = m.Update(profile)
+	m = next.(DashboardModel)
+	if !m.loadingEvents || m.loadingStats || m.loadingCluster {
+		t.Fatal("only the open tab should load once the profile is known")
+	}
+	next, cmd := m.Update(m.loadEventsCmd()())
+	m = next.(DashboardModel)
+	if !m.loadingStats || m.loadingCluster {
+		t.Error("the profile parts come next, before other tabs")
+	}
+	drain(&m, cmd)
+	if m.locStats == nil || len(m.coalitions) == 0 || !m.clusterLoaded || !m.evalsSlotsLoaded {
+		t.Error("everything else should load afterwards")
 	}
 }

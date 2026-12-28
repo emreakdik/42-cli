@@ -215,6 +215,9 @@ func newClusterCmd(opts *rootOptions) *cobra.Command {
 	return cmd
 }
 
+// plainHostsWait caps how long the static map waits for the recent host list.
+const plainHostsWait = 4 * time.Second
+
 func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlags, out io.Writer) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 30*time.Second)
 	defer cancel()
@@ -224,7 +227,7 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	me, err := client.GetMe(ctx)
+	me, err := client.GetIdentity(ctx)
 	if err != nil {
 		return err
 	}
@@ -233,12 +236,30 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return err
 	}
 
-	locations, err := client.GetCampusActiveLocations(ctx, campusID)
+	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
+	jsonOut := opts != nil && opts.jsonOut
+	knownHosts, fresh := client.CachedCampusKnownHosts(campusID)
+
+	var locations []api.Location
+	inParallel(
+		func() { locations, err = client.GetCampusActiveLocations(ctx, campusID) },
+		func() {
+			if !staticMode || jsonOut || fresh {
+				return
+			}
+			// The host list only adds empty desks, so it must not hold the map back for long.
+			hostCtx, cancelHosts := context.WithTimeout(ctx, plainHostsWait)
+			defer cancelHosts()
+			if hosts, hErr := client.GetCampusKnownHosts(hostCtx, campusID); hErr == nil {
+				knownHosts = hosts
+			}
+		},
+	)
 	if err != nil {
 		return err
 	}
 
-	if opts != nil && opts.jsonOut {
+	if jsonOut {
 		payload := struct {
 			CampusID    int            `json:"campus_id"`
 			CampusName  string         `json:"campus_name"`
@@ -253,10 +274,6 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 		return writeJSON(out, payload)
 	}
 
-	knownHosts, _ := client.GetCampusKnownHosts(ctx, campusID)
-	grids := buildClusterGridsWithHosts(locations, knownHosts)
-
-	staticMode := (flags != nil && (flags.plain || flags.noTUI)) || !isInteractiveTTY()
 	findLogin := ""
 	clusterFilter := ""
 	if flags != nil {
@@ -265,12 +282,13 @@ func runCluster(parentCtx context.Context, opts *rootOptions, flags *clusterFlag
 	}
 
 	if staticMode {
+		grids := buildClusterGridsWithHosts(locations, knownHosts)
 		width := detectClusterTerminalWidth(out)
 		fmt.Fprintln(out, renderStaticClusters(grids, campusName, me.Login, findLogin, clusterFilter, width, time.Now()))
 		return nil
 	}
 
-	chatLogin, err := runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, grids, knownHosts, out)
+	chatLogin, err := runClusterTUI(parentCtx, client, campusID, campusName, me.Login, findLogin, clusterFilter, locations, knownHosts, fresh, out)
 	if err != nil || chatLogin == "" {
 		return err
 	}
