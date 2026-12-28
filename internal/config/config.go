@@ -43,6 +43,7 @@ type Config struct {
 	APIBaseURL   string   `json:"api_base_url"`
 	PDFDir       string   `json:"pdf_dir,omitempty"`
 	Language     string   `json:"language,omitempty"`
+	ChatJoined   bool     `json:"chat_joined,omitempty"`
 }
 
 // EffectiveBrokerURL resolves the active broker URL (env override > saved config > compiled default).

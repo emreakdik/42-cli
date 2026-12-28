@@ -15,6 +15,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/auth"
+	"github.com/emreakdik/42-cli/internal/cache"
 	"github.com/emreakdik/42-cli/internal/config"
 	"github.com/emreakdik/42-cli/internal/i18n"
 )
@@ -30,6 +31,7 @@ type loginFlags struct {
 	redirectURI  string
 	brokerURL    string
 	custom       bool
+	oneClick     bool
 	reconfigure  bool
 }
 
@@ -68,8 +70,21 @@ func newAuthLoginCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flags.redirectURI, "redirect-uri", "", "OAuth2 redirect URI registered on Intra")
 	cmd.Flags().StringVar(&flags.brokerURL, "broker-url", "", "Hosted 42-cli auth broker URL (overrides default)")
 	cmd.Flags().BoolVar(&flags.custom, "custom", false, "Use your own 42 OAuth application instead of one-click login")
+	cmd.Flags().BoolVar(&flags.oneClick, "one-click", false, "Switch to one-click login from your own 42 OAuth application (needed for chat)")
 	cmd.Flags().BoolVar(&flags.reconfigure, "reconfigure", false, "Prompt for new application credentials even if already saved")
+	for _, own := range []string{"custom", "reconfigure", "client-id", "client-secret"} {
+		cmd.MarkFlagsMutuallyExclusive("one-click", own)
+	}
 	return cmd
+}
+
+// usesBroker reports whether a login goes through the one-click broker instead of the user's own
+// 42 application. Saved application credentials win unless a flag asks for the broker.
+func usesBroker(cfg *config.Config, flags *loginFlags) bool {
+	if cfg.EffectiveBrokerURL() == "" || flags.custom || flags.reconfigure || flags.clientID != "" || flags.clientSecret != "" {
+		return false
+	}
+	return flags.oneClick || flags.brokerURL != "" || cfg.IsBrokerMode() || cfg.ClientID == ""
 }
 
 func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, out io.Writer) error {
@@ -101,8 +116,7 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	}
 
 	brokerURL := cfg.EffectiveBrokerURL()
-	explicitCustom := flags.custom || flags.reconfigure || flags.clientID != "" || flags.clientSecret != ""
-	useBroker := brokerURL != "" && !explicitCustom && (cfg.IsBrokerMode() || cfg.ClientID == "" || flags.brokerURL != "")
+	useBroker := usesBroker(cfg, flags)
 
 	okStyle := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.AdaptiveColor{Light: "#1A7F37", Dark: "#3FB950"})
 	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
@@ -116,11 +130,14 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 		cfg.AuthMode = config.AuthModeBroker
 		cfg.BrokerURL = brokerURL
 		cfg.Normalize()
-		if err := store.SaveConfig(cfg); err != nil {
-			return fmt.Errorf("save config: %w", err)
-		}
 		fmt.Fprintln(out, accentStyle.Render("→")+" "+i18n.T("auth.authorizing"))
 		tok, err = authClient.LoginViaBroker(loginCtx, brokerURL, auth.OpenBrowser, out)
+		if err == nil {
+			// Saved only now, so an abandoned login leaves the previous one working.
+			if err := store.SaveConfig(cfg); err != nil {
+				return fmt.Errorf("save config: %w", err)
+			}
+		}
 	} else {
 		cfg.AuthMode = config.AuthModeCustom
 		if flags.reconfigure || flags.custom || cfg.ClientID == "" || cfg.ClientSecret == "" {
@@ -164,6 +181,7 @@ func runAuthLogin(parentCtx context.Context, flags *loginFlags, in io.Reader, ou
 	if err := store.SaveToken(tok); err != nil {
 		return fmt.Errorf("save token: %w", err)
 	}
+	forgetCachedUser(store)
 
 	// Single confirmation request to verify identity after login.
 	verifyCtx, verifyCancel := context.WithTimeout(parentCtx, 15*time.Second)
@@ -261,6 +279,19 @@ func runAuthStatus(ctx context.Context, verify bool, out io.Writer) error {
 	return nil
 }
 
+// forgetCachedUser removes locally cached data of the previously signed-in user.
+func forgetCachedUser(store *config.Store) {
+	dir, err := config.DefaultCacheDir()
+	if err != nil {
+		return
+	}
+	apiOpts := []api.Option{api.WithCache(cache.NewFileCache(dir)), api.WithIdentityScope(store.ConfigPath())}
+	if cfg, err := store.LoadConfig(); err == nil {
+		apiOpts = append(apiOpts, api.WithBaseURL(cfg.APIBaseURL))
+	}
+	api.NewClient(apiOpts...).ForgetUser()
+}
+
 func newAuthLogoutCmd() *cobra.Command {
 	var all bool
 	cmd := &cobra.Command{
@@ -271,6 +302,7 @@ func newAuthLogoutCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			forgetCachedUser(store) // needs the config, which --all removes below
 			if err := store.DeleteToken(); err != nil {
 				return err
 			}

@@ -53,6 +53,7 @@ Your browser opens 42 Intra to approve access — no manual OAuth app setup need
 
 - **Full-Screen TUI Dashboard (`intra`):** A clean 5-tab terminal workspace with your profile & ASCII logtime heatmap, projects, evaluations & slots, campus events, and a live cluster map.
 - **Live Campus Cluster Map (`intra cluster`):** See who is seated where across your campus clusters. Automatically adapts to your terminal size, highlights your desk and searched peers, shows detail cards on `Enter`, and opens Intra profiles with `o`.
+- **Campus Chat & Direct Messages (`intra chat`):** One opt-in room per campus, plus one-to-one messages and rooms for projects you are registered for, with block and report built in. Press `c` on a student in `intra cluster` or `intra peers` to message them; they receive it if they have joined the chat too. Press `p` in the peer finder to open the project's room. Campus room messages are deleted after 24 hours, project room and direct messages after 7 days. Nothing is end-to-end encrypted. Requires one-click login. If you use your own 42 application, switch with `intra auth login --one-click`.
 - **Group Project Peer Finder (`intra peers`):** Looking for a teammate? Lists students in your campus who are registered for the same group project and still searching or have an unlocked open team — with students currently seated in the cluster right at the top. Press `Enter` to inspect a profile or `o` to open it in Intra.
 - **Projects, Holy Graph & 42 Norm (`intra project`, `intra norm`):** Browse your active projects, see what is next in your Holy Graph ring (`42next` & `42cursus`), clone Vogsphere repos, read subjects, and open the official 42 Norm PDF.
 - **Visual Slot Scheduler & Evaluations (`intra slot`, `intra eval`):** Open or close evaluation slots in an interactive 7-day grid — or use fast shortcuts like `intra slot open +1h 2h` — and clone peer evaluation repos in one step.
@@ -67,6 +68,9 @@ Your browser opens 42 Intra to approve access — no manual OAuth app setup need
 ```bash
 intra                           # Launch the 5-tab interactive TUI dashboard
 intra dashboard                 # Explicit command (aliases: ui, tui)
+intra chat                      # Open your chats
+intra chat <login>              # Message a student on your campus
+intra chat -p minishell         # Open the room of a project you are registered for
 ```
 
 ### Campus Cluster Map
@@ -146,6 +150,9 @@ Global flags available on every command: `--no-cache` · `--json` · `--debug`
 | `m` / `Home` | Jump to your own desk on the Cluster tab |
 | `/` · `f` · `h` | Search (Projects/Events) · Filter projects · Toggle eval history |
 | `Enter` | Inspect profile (Cluster/Peers) or join/leave selected event |
+| `c` | Message the selected student (`intra cluster`, `intra peers`) |
+| `Esc` | Chat: back to the list of chats, where typing finds a person or project. Unblocking and leaving are at the bottom |
+| `↑` → `Enter` | Chat: select a message, then message its author, block, report, or delete your own. Write `@login` to mention someone |
 | `o` | Open active profile, project, event, or student in your browser |
 | `r` | Refresh current view |
 | `?` · `q` | Toggle help · Quit |

@@ -16,6 +16,7 @@ import (
 
 	"github.com/emreakdik/42-cli/internal/api"
 	"github.com/emreakdik/42-cli/internal/i18n"
+	"github.com/emreakdik/42-cli/internal/tui"
 )
 
 type peerFlags struct {
@@ -107,23 +108,26 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 		statuses = []string{"searching_a_group"}
 	}
 
-	entries, err := client.GetProjectUsersByCampus(ctx, projID, campusID, statuses)
+	var entries []api.ProjectUserEntry
+	var locs []api.Location
+	inParallel(
+		func() { entries, err = client.GetProjectUsersByCampus(ctx, projID, campusID, statuses) },
+		func() { locs, _ = client.GetCampusActiveLocations(ctx, campusID) },
+	)
 	if err != nil {
 		return err
 	}
 
 	// Cross-reference live campus locations so students currently at a desk are badged & sorted first.
 	activeHosts := make(map[string]string)
-	if locs, lErr := client.GetCampusActiveLocations(ctx, campusID); lErr == nil {
-		for _, loc := range locs {
-			login := strings.ToLower(strings.TrimSpace(loc.User.Login))
-			host := strings.TrimSpace(loc.Host)
-			if dot := strings.IndexByte(host, '.'); dot > 0 {
-				host = host[:dot]
-			}
-			if login != "" && host != "" {
-				activeHosts[login] = host
-			}
+	for _, loc := range locs {
+		login := strings.ToLower(strings.TrimSpace(loc.User.Login))
+		host := strings.TrimSpace(loc.Host)
+		if dot := strings.IndexByte(host, '.'); dot > 0 {
+			host = host[:dot]
+		}
+		if login != "" && host != "" {
+			activeHosts[login] = host
 		}
 	}
 
@@ -159,7 +163,15 @@ func runPeers(parentCtx context.Context, opts *rootOptions, query string, flags 
 		return nil
 	}
 
-	return runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
+	chatLogin, chatRoom, err := runPeersTUI(parentCtx, client, projName, campusName, maxPeople, candidates, out)
+	if err != nil || (chatLogin == "" && !chatRoom) {
+		return err
+	}
+	start := tui.ChatStart{Login: chatLogin}
+	if chatRoom {
+		start.Project = projSlug
+	}
+	return runChat(parentCtx, opts, start)
 }
 
 func resolvePeerProject(ctx context.Context, client *api.Client, me *api.User, campusID int, query string) (id int, name, slug string, isSolo bool, maxPeople int, err error) {

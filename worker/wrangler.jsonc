@@ -3,6 +3,10 @@
   "name": "42-cli-broker",
   "main": "src/index.js",
   "compatibility_date": "2026-12-16",
+  "durable_objects": {
+    "bindings": [{ "name": "CAMPUS_ROOM", "class_name": "CampusRoom" }]
+  },
+  "migrations": [{ "tag": "v1-campus-chat", "new_sqlite_classes": ["CampusRoom"] }],
   "observability": {
     "enabled": true,
     "traces": {

@@ -91,17 +91,8 @@ func storeNeedsLogin(store *config.Store) bool {
 }
 
 func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
-	if needsLogin() {
-		accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
-		fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
-		if err := runAuthLogin(cmd.Context(), &loginFlags{}, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
-			if errors.Is(err, ErrSetupCanceled) {
-				muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
-				fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
-				return nil
-			}
-			return err
-		}
+	if ok, err := ensureLoggedIn(cmd); !ok {
+		return err
 	}
 	client, err := buildAPIClient(opts)
 	if err != nil {
@@ -109,6 +100,24 @@ func runInteractiveDashboard(cmd *cobra.Command, opts *rootOptions) error {
 	}
 	defer pauseGlobalSpinner()()
 	return tui.RunDashboard(cmd.Context(), client)
+}
+
+// ensureLoggedIn runs the login flow if needed. It returns false if the user canceled or it failed.
+func ensureLoggedIn(cmd *cobra.Command) (bool, error) {
+	if !needsLogin() {
+		return true, nil
+	}
+	accentStyle := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#007A7C", Dark: "#00BABC"})
+	fmt.Fprintln(cmd.OutOrStdout(), accentStyle.Render("→")+" "+i18n.T("root.auto_login"))
+	if err := runAuthLogin(cmd.Context(), &loginFlags{}, cmd.InOrStdin(), cmd.OutOrStdout()); err != nil {
+		if errors.Is(err, ErrSetupCanceled) {
+			muted := lipgloss.NewStyle().Foreground(lipgloss.AdaptiveColor{Light: "#5A6270", Dark: "#8B949E"})
+			fmt.Fprintln(cmd.OutOrStdout(), muted.Render(i18n.T("wizard.canceled")))
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 func newRootCmd(opts *rootOptions) *cobra.Command {
@@ -170,6 +179,7 @@ func newRootCmd(opts *rootOptions) *cobra.Command {
 
 	addGrouped(groupCampus, newDashboardCmd(opts))
 	addGrouped(groupCampus, newClusterCmd(opts))
+	addGrouped(groupCampus, newChatCmd(opts))
 	addGrouped(groupCampus, newEventCmd(opts))
 
 	addGrouped(groupProfile, newMeCmd(opts))
@@ -212,6 +222,7 @@ func newDashboardCmd(opts *rootOptions) *cobra.Command {
 
 type storedTokenProvider struct {
 	mu         sync.Mutex
+	renewedAt  time.Time // last forced refresh, shared by parallel requests that got a 401
 	store      *config.Store
 	cfg        *config.Config
 	authClient *auth.Client
@@ -282,6 +293,9 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 			Cause:   err,
 		}
 	}
+	if tok.AccessToken != "" && time.Since(p.renewedAt) < 30*time.Second {
+		return tok.AccessToken, nil // another request just renewed it
+	}
 	if tok.RefreshToken == "" {
 		return "", &UserError{
 			Message: "Your 42 Intra session has expired and cannot be refreshed automatically.",
@@ -308,24 +322,32 @@ func (p *storedTokenProvider) ForceRefresh(ctx context.Context) (string, error) 
 	if err := p.store.SaveToken(refreshed); err != nil {
 		return "", fmt.Errorf("persist refreshed token: %w", err)
 	}
+	p.renewedAt = time.Now()
 	return refreshed.AccessToken, nil
 }
 
 func buildAPIClient(opts *rootOptions) (*api.Client, error) {
+	client, _, err := buildAPIClientWithTokens(opts)
+	return client, err
+}
+
+// buildAPIClientWithTokens also returns the client's token provider. Anything else that needs a
+// token must share it, so that two refreshes never race over the single-use refresh token.
+func buildAPIClientWithTokens(opts *rootOptions) (*api.Client, *storedTokenProvider, error) {
 	store, err := config.NewDefaultStore()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := store.LoadConfig()
 	if err != nil {
 		if errors.Is(err, config.ErrNotFound) {
-			return nil, &UserError{
+			return nil, nil, &UserError{
 				Message: i18n.T("root.err.not_configured"),
 				Hint:    i18n.T("root.err.not_configured_hint"),
 				Cause:   err,
 			}
 		}
-		return nil, err
+		return nil, nil, err
 	}
 
 	var apiCache cache.Cache
@@ -344,6 +366,7 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		api.WithCache(apiCache),
 		api.WithNoCache(opts != nil && opts.noCache),
 		api.WithTokenProvider(provider),
+		api.WithIdentityScope(store.ConfigPath()),
 	}
 	if cfg.IsBrokerMode() {
 		if brokerURL := cfg.EffectiveBrokerURL(); brokerURL != "" {
@@ -356,5 +379,5 @@ func buildAPIClient(opts *rootOptions) (*api.Client, error) {
 		}
 	}
 
-	return api.NewClient(clientOpts...), nil
+	return api.NewClient(clientOpts...), provider, nil
 }
